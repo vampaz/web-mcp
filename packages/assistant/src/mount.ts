@@ -83,6 +83,7 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
       next = await createPiHarness({
         session: options.session,
         resolver: options.resolver,
+        ...(options.codeMode !== undefined ? { codeMode: options.codeMode } : {}),
         ...(options.context ? { context: options.context } : {}),
         ...(options.limits ? { limits: options.limits } : {}),
         ...(options.onCancel ? { onCancel: options.onCancel } : {})

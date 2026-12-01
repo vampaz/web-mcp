@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { chromium, type Browser } from '@playwright/test'
+import ts from 'typescript'
 import { createServer, type ViteDevServer } from 'vite'
 import localTls, { resolveLocalTlsUrl } from '@vampaz/vite-plugin-local-tls'
 import { artifact, checkTypes, installFixture, run, verifyArtifact } from './fixtures'
@@ -20,15 +21,7 @@ it('includes a self-contained CDN module without bare imports', async function c
   expect(cdnFiles).toEqual(['package/dist/cdn/webmcp-kit.js'])
 
   const { stdout: code } = await run('tar', ['-xOf', artifact, 'package/dist/cdn/webmcp-kit.js'])
-  const specifiers = Array.from(
-    code.matchAll(
-      /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g
-    ),
-    function specifier(match) {
-      return match[1] ?? match[2] ?? match[3]
-    }
-  )
-  expect(specifiers).toEqual([])
+  expect(ts.preProcessFile(code).importedFiles).toEqual([])
 })
 
 it('executes the packed CDN module in a browser', async function cdnRuntime() {

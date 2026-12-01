@@ -1,8 +1,8 @@
-# Upgrading from 0.5 through 0.10
+# Upgrading from 0.5 through 0.11
 
 [Documentation index](./README.md) · [Changelog](../CHANGELOG.md) · [API reference](./api-reference.md)
 
-This guide covers consumer-visible behavior from 0.5.0 through 0.10.0. Read the linked migration and API guides for the full contracts. For releases after 0.10.0, use the [changelog](../CHANGELOG.md) as the source of truth.
+This guide covers consumer-visible behavior from 0.5.0 through 0.11.0. Read the linked migration and API guides for the full contracts and the [changelog](../CHANGELOG.md) for individual releases.
 
 ## 0.5 baseline
 
@@ -68,6 +68,12 @@ Chat changes in 0.9.0 are visible to hosts and users:
 - Chat hides “Try again” after an action completes or fails, and shows a declined action with neutral text. Update UI tests that expected a retry after a mutating call.
 
 See the [server resolver provider contract](./resolver-providers.md), [chat guide](./chat.md), and [integration guide](./integration.md) for the new entries.
+
+## 0.11
+
+Pi now offers `pi_execute` when the host exposes a tool marked `readOnlyHint: true`. Check that tools with this annotation only read data. Individual reads can still run directly; writes remain direct and retain their approval checks.
+
+If your app already has a tool named `pi_execute`, rename it before upgrading or set `codeMode: false` on `createPiHarness()`, `createPiRuntime()`, or `mountAssistant()`. The opt-out also preserves direct-only calls for custom resolvers. See [Pi code mode](./pi.md#code-mode) for supported read results, limits, and an example.
 
 ## Upgrade checklist
 

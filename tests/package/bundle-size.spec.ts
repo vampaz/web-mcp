@@ -30,10 +30,8 @@ const budgets: Record<string, { eager: number; total: number }> = {
   './chat': { eager: 25_900, total: 25_900 },
   // Dependency-free Markdown entry: reviewed graph 1,154 bytes after the linear inline parser.
   './chat/markdown': { eager: 1_300, total: 1_300 },
-  // New /assistant entry composes the reviewed chat and Pi graphs and the explicit lifecycle
-  // machine: 56,481 eager / 176,831 total, with no additional runtime dependency.
-  // New ceiling adds 10%, rounded up to 100.
-  './assistant': { eager: 60_900, total: 193_200 },
+  // Pi code mode: 57,729 eager / 220,333 total. Only the total ceiling needs to rise.
+  './assistant': { eager: 60_900, total: 242_400 },
   // New /server entry shares the pure resolver prompt, schema validation, and abort chunks.
   // Review hardening raises the measured graph to 10,080 bytes; the existing 10,700 ceiling fits.
   './server': { eager: 10_700, total: 10_700 },
@@ -47,7 +45,8 @@ const budgets: Record<string, { eager: number; total: number }> = {
   // 10% policy applies. The page bridge has no chat dependency.
   './page-bridge': { eager: 13_800, total: 13_800 },
   './mcp-bridge': { eager: 32_100, total: 32_100 },
-  './pi': { eager: 32_400, total: 167_800 },
+  // Pi code mode: 32,626 eager / 195,230 total, including the 40,500-byte lazy runner.
+  './pi': { eager: 35_900, total: 214_800 },
   './react': { eager: 31_800, total: 31_800 },
   './svelte': { eager: 31_700, total: 31_700 },
   // 0.8.0 shares the native runner through the Playwright helper entry: 27,418 bytes.
@@ -69,9 +68,8 @@ it('keeps the CDN bundle within its gzip budget', async function cdnBundleSize()
     maxBuffer: 8 * 1024 * 1024
   })
   const bytes = gzipSync(Buffer.from(code)).byteLength
-  // New self-contained core + chat + Pi + assistant browser bundle: 180,810 bytes.
-  // No runtime dependencies. The existing 198,300 ceiling retains its headroom.
-  expect(bytes).toBeLessThanOrEqual(198_300)
+  // The single-file CDN includes the code-mode runner: 223,826 bytes gzipped.
+  expect(bytes).toBeLessThanOrEqual(246_300)
 })
 
 it('keeps each entry chunk graph within its gzip budget', async function bundleSize() {

@@ -7,6 +7,8 @@ export interface MountAssistantOptions {
   session: PiSession
   resolver: ToolResolver
   context?: () => ResolverContext | Promise<ResolverContext>
+  /** Allow Pi to combine read-only tools in a program. Defaults to true. */
+  codeMode?: boolean
   limits?: PiLimits
   onCancel?: () => void
   /** Chat options except the controller, which the assistant creates. */

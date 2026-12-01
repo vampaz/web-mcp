@@ -18,6 +18,7 @@ export async function createPiHarness(options: PiHarnessOptions): Promise<PiCont
       session: options.session,
       resolver: options.resolver,
       host: options.host ?? createRegistryToolHost(options.context),
+      codeMode: options.codeMode,
       limits: options.limits
     })
   }

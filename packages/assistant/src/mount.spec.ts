@@ -111,6 +111,7 @@ it('forwards context, limits, cancellation and chat options', async function opt
     session,
     resolver,
     context,
+    codeMode: false,
     limits: { maxToolCalls: 2 },
     onCancel,
     chat: {
@@ -125,6 +126,7 @@ it('forwards context, limits, cancellation and chat options', async function opt
     session,
     resolver,
     context,
+    codeMode: false,
     limits: { maxToolCalls: 2 },
     onCancel
   })

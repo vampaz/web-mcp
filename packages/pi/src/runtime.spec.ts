@@ -12,7 +12,7 @@ import { PiFailure } from './errors'
 import { installBrowserStorage } from './test-utils/browser'
 import * as modelAdapter from './model-adapter'
 import * as historyCompaction from './compaction'
-import { openPiStorage } from './storage'
+import { openPiStorage, PiBrowserStorage } from './storage'
 import { piSessionKey, resolvePiLimits } from './session'
 import { deletePiConversations, listPiConversations } from './conversations'
 
@@ -456,6 +456,321 @@ it('runs the actual Pi loop and persists an answer across reopening', async func
     })
   ).toBe(true)
   expect(config.resolver.resolve).toHaveBeenCalledTimes(1)
+})
+
+function codeModeOptions(code: string, next: ToolResolution[] = [resolution()]) {
+  const catalog: PiToolCatalog = {
+    revision: '1',
+    tools: [
+      {
+        name: 'read_counter',
+        description: 'Read the counter.',
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+      },
+      {
+        name: 'save_counter',
+        description: 'Save the counter.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    ]
+  }
+  const config = options([resolution('pi_execute', { code }), ...next], {
+    async discover() {
+      return catalog
+    }
+  })
+  return { config, catalog }
+}
+
+it('keeps intermediate reads out of history and preserves approval after untrusted data', async function programRead() {
+  const commits = vi.spyOn(PiBrowserStorage.prototype, 'commit')
+  const { config } = codeModeOptions(
+    "const record = await call('read_counter', {}); return record.value;",
+    [resolution('save_counter', {}), resolution()]
+  )
+  const invoke = vi.fn<PiToolHost['invoke']>(async function act(call) {
+    const output =
+      call.name === 'read_counter' ? { value: 7, ignored: 'intermediate-only text' } : {}
+    return { toolName: call.name, status: 'success', output, durationMs: 0 }
+  })
+  config.host.invoke = invoke
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read and then save')).toEqual({ status: 'completed' })
+  expect(invoke.mock.calls.map(([call]) => [call.name, call.requireApproval])).toEqual([
+    ['read_counter', undefined],
+    ['save_counter', true]
+  ])
+  expect(runtime.getSnapshot().messages).toContainEqual(
+    expect.objectContaining({ toolName: 'pi_execute', output: 7 })
+  )
+  expect(JSON.stringify(vi.mocked(config.resolver.resolve).mock.calls)).not.toContain(
+    'intermediate-only text'
+  )
+  const snapshot = runtime.getSnapshot().messages
+  expect(JSON.stringify(snapshot)).not.toContain('intermediate-only text')
+  const saved = JSON.stringify(commits.mock.calls.map(([writes]) => writes))
+  expect(saved).toContain('webmcp.program.read')
+  expect(saved).not.toContain('intermediate-only text')
+  await runtime.destroy()
+  runtime = await createPiRuntime(config)
+  expect(runtime.getSnapshot().messages).toEqual(snapshot)
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it.each(["return await call('save_counter', {});", "return await call('pi_execute', {});"])(
+  'rejects disallowed nested calls before invoking the host: %s',
+  async function deny(code) {
+    const { config } = codeModeOptions(code)
+    runtime = await createPiRuntime(config)
+    expect(await runtime.send('Run a program')).toMatchObject({
+      status: 'error',
+      error: { code: 'tool_failed' }
+    })
+    expect(config.invoke).not.toHaveBeenCalled()
+  }
+)
+
+it('validates nested arguments before they reach a custom host', async function invalidRead() {
+  const { config } = codeModeOptions("return await call('read_counter', { unexpected: true });")
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read')).toEqual({ status: 'completed' })
+  expect(config.invoke).not.toHaveBeenCalled()
+  expect(runtime.getSnapshot().messages).toContainEqual(
+    expect.objectContaining({ toolName: 'pi_execute', status: 'blocked', code: 'invalid_input' })
+  )
+})
+
+it('normalizes optional fields and dates in a program read', async function normalizeRead() {
+  const { config } = codeModeOptions("return await call('read_counter', {});")
+  config.host.invoke = async ({ name }) => ({
+    toolName: name,
+    status: 'success',
+    output: { assignee: undefined, due: new Date(0) },
+    durationMs: 0
+  })
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read')).toEqual({ status: 'completed' })
+  expect(runtime.getSnapshot().messages).toContainEqual(
+    expect.objectContaining({ toolName: 'pi_execute', output: { due: '1970-01-01T00:00:00.000Z' } })
+  )
+})
+
+it('identifies an unsupported host output as a tool failure', async function invalidHostOutput() {
+  const { config } = codeModeOptions("return await call('read_counter', {});")
+  const getter = vi.fn()
+  config.host.invoke = async ({ name }) => ({
+    toolName: name,
+    status: 'success',
+    output: Object.defineProperty({}, 'value', { enumerable: true, get: getter }),
+    durationMs: 0
+  })
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read')).toMatchObject({
+    status: 'error',
+    error: { code: 'tool_failed', message: expect.stringContaining('read_counter') }
+  })
+  expect(getter).not.toHaveBeenCalled()
+  expect(config.resolver.resolve).toHaveBeenCalledOnce()
+})
+
+it('allows recovery from an unknown nested name without replaying an untrusted read or losing approval', async function correctName() {
+  const { config } = codeModeOptions(
+    "await call('read_counter', {}); return await call('read_coutner', {});",
+    [resolution('save_counter', {}), resolution()]
+  )
+  const invoke = vi.fn<PiToolHost['invoke']>(async ({ name }) => ({
+    toolName: name,
+    status: 'success',
+    output: 7,
+    durationMs: 0
+  }))
+  config.host.invoke = invoke
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read then save')).toEqual({ status: 'completed' })
+  expect(runtime.getSnapshot().messages).toContainEqual(
+    expect.objectContaining({ toolName: 'pi_execute', status: 'blocked', code: 'invalid_input' })
+  )
+  expect(invoke.mock.calls.map(([call]) => [call.name, call.requireApproval])).toEqual([
+    ['read_counter', undefined],
+    ['save_counter', true]
+  ])
+})
+
+it('lets the resolver correct unsupported syntax without replaying the program', async function recoverSyntax() {
+  const { config } = codeModeOptions('return [].map(x => x);', [
+    resolution('read_counter', {}),
+    resolution()
+  ])
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read')).toEqual({ status: 'completed' })
+  expect(config.invoke).toHaveBeenCalledOnce()
+  expect(runtime.getSnapshot().messages).toContainEqual(
+    expect.objectContaining({
+      toolName: 'pi_execute',
+      code: 'invalid_input',
+      text: expect.stringContaining('unsupported expression')
+    })
+  )
+})
+
+it.each(['catalog change', 'call limit', 'denial', 'stop'] as const)(
+  'stops between program reads on %s and does not replay them',
+  async function stopReads(reason) {
+    const { config, catalog } = codeModeOptions(
+      "const first = await call('read_counter', {}); return await call('read_counter', {});"
+    )
+    const invoke = vi.fn<PiToolHost['invoke']>(async function read(call, signal) {
+      if (reason === 'catalog change') catalog.revision = '2'
+      if (reason === 'denial')
+        return {
+          toolName: call.name,
+          status: 'blocked',
+          code: 'confirmation_denied',
+          details: { unsupported: 1n },
+          durationMs: 0
+        }
+      if (reason === 'stop')
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        )
+      return { toolName: call.name, status: 'success', output: { value: 7 }, durationMs: 0 }
+    })
+    config.host.invoke = invoke
+    runtime = await createPiRuntime({
+      ...config,
+      limits: { maxToolCalls: reason === 'call limit' ? 2 : 12 }
+    })
+    const turn = runtime.send('Read twice')
+    if (reason === 'stop') {
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce())
+      await runtime.stop()
+      expect(await turn).toMatchObject({ status: 'interrupted' })
+    } else {
+      const code = {
+        'catalog change': 'stale_document',
+        'call limit': 'limit_reached',
+        denial: 'action_denied'
+      }[reason]
+      expect(await turn).toMatchObject({ status: 'error', error: { code } })
+      if (reason === 'denial')
+        expect(runtime.getSnapshot().messages).toContainEqual(
+          expect.objectContaining({
+            toolName: 'pi_execute',
+            status: 'blocked',
+            code: 'confirmation_denied'
+          })
+        )
+    }
+    await runtime.destroy()
+    runtime = await createPiRuntime(config)
+    expect(invoke).toHaveBeenCalledOnce()
+  }
+)
+
+it('ends a blocked program before its next read and lets Pi explain a guard rejection', async function guardBlock() {
+  const { config } = codeModeOptions(
+    "const first = await call('read_counter', {}); return await call('read_counter', {});",
+    [resolution('pi_reply', { text: 'The application blocked the read.' })]
+  )
+  const details = { diagnostic: 'support-only reference' }
+  config.host.invoke = vi.fn<PiToolHost['invoke']>(async function blocked(call) {
+    return {
+      toolName: call.name,
+      status: 'blocked',
+      code: 'guard_blocked',
+      error: 'Project archived.',
+      details,
+      durationMs: 0
+    }
+  })
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read twice')).toEqual({ status: 'completed' })
+  expect(config.host.invoke).toHaveBeenCalledOnce()
+  expect(runtime.getSnapshot().messages).toContainEqual(
+    expect.objectContaining({
+      toolName: 'pi_execute',
+      code: 'guard_blocked',
+      status: 'blocked',
+      output: expect.objectContaining({ details })
+    })
+  )
+  const context = vi.mocked(config.resolver.resolve).mock.calls.at(-1)?.[2]
+  expect(context?.piConversation).toContainEqual(
+    expect.objectContaining({
+      role: 'toolResult',
+      toolName: 'pi_execute',
+      result: { status: 'blocked', code: 'guard_blocked', error: 'read_counter: Project archived.' }
+    })
+  )
+})
+
+it('requires approval after exposing an untrusted guard reason', async function untrustedGuard() {
+  const { config } = codeModeOptions("return await call('read_counter', {});", [
+    resolution('save_counter', {}),
+    resolution()
+  ])
+  const invoke = vi.fn<PiToolHost['invoke']>(async ({ name }) =>
+    name === 'read_counter'
+      ? {
+          toolName: name,
+          status: 'blocked',
+          code: 'guard_blocked',
+          error: 'Project archived.',
+          durationMs: 0
+        }
+      : { toolName: name, status: 'success', durationMs: 0 }
+  )
+  config.host.invoke = invoke
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read then save')).toEqual({ status: 'completed' })
+  expect(invoke.mock.calls.map(([call]) => [call.name, call.requireApproval])).toEqual([
+    ['read_counter', undefined],
+    ['save_counter', true]
+  ])
+})
+
+it('omits code mode when disabled and preserves the direct read', async function disabled() {
+  const { config } = codeModeOptions('')
+  config.resolver.resolve = vi.fn<ToolResolver['resolve']>(
+    async function choose(_message, tools, context) {
+      expect(tools.map((tool) => tool.name)).not.toContain('pi_execute')
+      return Array.isArray(context?.piCompletedActions) && context.piCompletedActions.length
+        ? resolution()
+        : resolution('read_counter', {})
+    }
+  )
+  runtime = await createPiRuntime({ ...config, codeMode: false })
+  expect(await runtime.send('Read the counter')).toEqual({ status: 'completed' })
+  expect(config.invoke).toHaveBeenCalledOnce()
+})
+
+it('preserves application tools named pi_execute when code mode is disabled', async function reservedName() {
+  const { config, catalog } = codeModeOptions('')
+  catalog.tools[0]!.name = 'pi_execute'
+  runtime = await createPiRuntime(config)
+  expect(await runtime.send('Read')).toMatchObject({
+    status: 'error',
+    error: { code: 'configuration' }
+  })
+  expect(config.resolver.resolve).not.toHaveBeenCalled()
+  await runtime.destroy()
+  config.resolver.resolve = vi.fn<ToolResolver['resolve']>(
+    async function choose(_message, tools, context) {
+      expect(tools.find((tool) => tool.name === 'pi_execute')?.description).toBe(
+        'Read the counter.'
+      )
+      return Array.isArray(context?.piCompletedActions) && context.piCompletedActions.length
+        ? resolution()
+        : resolution('pi_execute', {})
+    }
+  )
+  config.host.invoke = vi.fn<PiToolHost['invoke']>(async function read(call) {
+    return { toolName: call.name, status: 'success', output: 7, durationMs: 0 }
+  })
+  runtime = await createPiRuntime({ ...config, codeMode: false })
+  expect(await runtime.send('Read')).toEqual({ status: 'completed' })
+  expect(config.host.invoke).toHaveBeenCalledOnce()
 })
 
 it.each([false, true])(

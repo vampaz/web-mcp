@@ -78,9 +78,14 @@ it('opens the in-page runtime with the registry host and no service worker', asy
 
 it('preserves the supplied tool host and request limits', async function customHost() {
   const host = { discover: vi.fn(), context: vi.fn(), invoke: vi.fn() }
-  harness = await createPiHarness({ ...options(), host, limits: { maxRequestBytes: 2048 } })
+  harness = await createPiHarness({
+    ...options(),
+    host,
+    codeMode: false,
+    limits: { maxRequestBytes: 2048 }
+  })
   expect(createPiRuntime).toHaveBeenCalledWith(
-    expect.objectContaining({ host, limits: { maxRequestBytes: 2048 } })
+    expect.objectContaining({ host, codeMode: false, limits: { maxRequestBytes: 2048 } })
   )
 })
 
