@@ -2,6 +2,9 @@ import { expect, test } from '@playwright/test'
 import { loadEnv } from 'vite'
 import { createResolver, type WebMCPTool } from '@vampaz/webmcp-kit'
 import { resolveDemoConfig } from '@/config'
+import { projectBenchmarks } from './project-benchmark'
+
+projectBenchmarks('lmstudio')
 
 test('fills arguments whose meaning only the input schema descriptions state', async function described() {
   const config = resolveDemoConfig({

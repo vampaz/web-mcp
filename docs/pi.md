@@ -2,7 +2,7 @@
 
 [Documentation index](./README.md) · [Complete integration](./integration.md) · [API reference](./api-reference.md)
 
-`@vampaz/webmcp-kit/pi` provides a headless, persistent conversation controller. Core remains responsible for application validation, scope, guards, approval, and execution. Pi requests exactly one action, receives its actual result, refreshes context, and chooses the next step. The command input's bounded resolution remains a separate core surface with its own sequence contract.
+`@vampaz/webmcp-kit/pi` provides a headless, persistent conversation controller. Core remains responsible for application validation, scope, guards, approval, and execution. Each model request chooses one action: an application tool, a program that combines reads, or a reply. The command input's bounded resolution remains a separate core surface with its own sequence contract.
 
 `resolver` in this guide means the model-provider adapter you configure (type `ToolResolver`) and pass to `createPiHarness()` or `createPiRuntime()`. It is not a UI mode, and the kit ships no model endpoint of its own; configure your provider as described in [resolver providers](./resolver-providers.md#one-factory).
 
@@ -35,6 +35,28 @@ Register application tools and approval handling before accepting requests. Add 
 Pi runs in the page. No Pi service worker, wrapper, worker configuration, watch process, or worker CSP exception is needed. Use HTTPS, IndexedDB, and Web Locks. An existing PWA remains independent.
 
 The resolver must be available, declare `capabilities: { conversation: true }`, honor cancellation and serialized request limits, and return exactly one next action. Explicit providers never silently switch to heuristics. Server endpoints must honor `singleStep: true` and the offered response schema. See [providers](./resolver-providers.md).
+
+## Code mode
+
+Code mode is **enabled by default**. When the host exposes at least one tool marked `annotations.readOnlyHint: true`, Pi also offers the resolver `pi_execute`. For example, a program can list projects, read each project's tasks, and return just the project with the most overdue tasks. A simple read can still use its tool directly. The npm entry loads the interpreter on first use; the standalone CDN script includes it in the download.
+
+Programs can call only the current host's read-only tools, one at a time. Both the program and each nested call count toward `maxToolCalls`. The host validates nested arguments and retains control of scope, guards, and approvals. A denial, cancellation, or catalog change stops the program. Untrusted reads still require approval for a later write in the same turn. The model receives the program's returned value; intermediate tool outputs are not added to the conversation. Mark a tool read-only only if its implementation really is a query.
+
+The interpreter supports a JavaScript subset: initialized `const` and `let`, `for…of` over arrays, `if`/`else`, local assignment, arithmetic, comparisons, and `return`. `await call(name, input)` returns the tool's data directly. Programs cannot use functions, array methods, imports, or browser globals. Pi parses the program as data; it does not require `unsafe-eval` or WebAssembly.
+
+A program is limited to 8,192 source code units, 32,768 execution steps, and 30 seconds including pending reads. Each JSON transfer is limited to 128 KiB and 8,192 values; the final result is limited to 16 KiB. Copies and string concatenation share a 1 MiB allocation budget. Stop and the deadline abort the signal supplied to the host.
+
+For read results, Pi omits `undefined` object fields, converts ordinary dates to ISO strings, and converts invalid dates, nonfinite numbers, and empty or `undefined` array entries to `null`. Return plain data from tools: Pi rejects custom serializers, record accessors, class instances with prototype methods, function values, and the reserved field names `constructor`, `prototype`, and `__proto__`.
+
+If a program misspells a tool name, Pi can correct the call. If the app blocks a read, the program stops before the next read and Pi receives the tool name and the app’s reason. Diagnostic `details` stay in the local conversation, as they do for direct calls.
+
+To keep all calls direct, set `codeMode: false` on `createPiHarness()`, `createPiRuntime()`, or `mountAssistant()`:
+
+```ts
+const harness = await createPiHarness({ session, resolver, codeMode: false })
+```
+
+`pi_execute` is internal to Pi. It is not registered on the page or exposed by the page bridge. Apps that already use that name for their own tool can rename it or disable code mode.
 
 ## Controller and tool hosts
 

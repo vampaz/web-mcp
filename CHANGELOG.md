@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0 — 2026-12-01
+
+### Pi
+
+- **Code mode:** Pi can combine several tools marked `readOnlyHint: true` in one bounded program and return the aggregate to the model. Intermediate read results stay out of the conversation. Single reads can still run directly, and writes keep their existing approval flow.
+- **Upgrading:** code mode is enabled by default and reserves the tool name `pi_execute`. If your app already uses that name, rename the tool or pass `codeMode: false` to `createPiHarness()`, `createPiRuntime()`, or `mountAssistant()`.
+- **Download size:** the npm entries load the interpreter on first use. The standalone CDN bundle includes it up front and is about 0.224 MB gzipped, up from 0.181 MB in 0.10.1.
+
 ## 0.10.1 — 2026-11-22
 
 ### Core

@@ -16,7 +16,9 @@ import type { Conversation, ConversationWatch, ConversationView } from '@earendi
 import {
   getErrorMessage,
   ToolResolutionValidationError,
-  type ResolverModelLimits
+  validateJsonValue,
+  type ResolverModelLimits,
+  type ToolInvocationResult
 } from '@vampaz/webmcp-kit'
 import type {
   PiActivity,
@@ -30,7 +32,8 @@ import { abortable, jsonBytes, piError, PiFailure } from './errors'
 import { createPiModels, piModel, type PiRoundResult } from './model-adapter'
 import { piRefreshCatalogToolName, resolvePiRound } from './resolver-adapter'
 import { normalizeMessages, lastTurnState, piActionInvokingKind, readPiHistory } from './recovery'
-import type { PiToolCatalog } from './interfaces/host'
+import type { PiToolCatalog, PiToolDescription } from './interfaces/host'
+import { executeReadProgram, piExecuteTool, piOfferedTools } from './code-mode'
 import { transitionAction, withActionRisk } from './action-state'
 import type { PiActionState, PiActionEvent, PiActionOutcome } from './interfaces/action-outcome'
 import { piSessionKey, resolvePiLimits } from './session'
@@ -162,6 +165,19 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
     })
   }
 
+  async function discover(signal: AbortSignal): Promise<PiToolCatalog> {
+    // A custom host can reuse its catalog object or return live tool definitions with methods.
+    // Pin the revision and annotations without cloning executable application code.
+    const { revision, tools } = await hostCall(options.host.discover(signal), signal)
+    return {
+      revision,
+      tools: tools.map((tool) => ({
+        ...tool,
+        annotations: tool.annotations && { ...tool.annotations }
+      }))
+    }
+  }
+
   async function withLock<T>(
     waitSignal: AbortSignal | undefined,
     operation: () => Promise<T>
@@ -265,7 +281,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
             })
             return { status: 'completed' }
           }
-          let catalog = await hostCall(options.host.discover(signal), signal)
+          let catalog = await discover(signal)
           const registry = createRegistry()
           registry.install(
             defineExtension({
@@ -320,16 +336,129 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
               ]
             })
           )
+          function chargeCall() {
+            if (turn.state !== 'accepting')
+              throw new PiFailure('stale_document', 'The turn is no longer active.')
+            if (++toolCalls > limits.maxToolCalls)
+              throw new PiFailure(
+                'limit_reached',
+                'This turn reached its tool limit. Send a new request to continue.',
+                { reason: 'tool_calls' }
+              )
+          }
+
+          async function currentCatalog(revision: string, signal: AbortSignal) {
+            const current = await discover(signal)
+            if (current.revision !== revision)
+              throw new PiFailure('stale_document', 'The tool catalog changed. Send a new request.')
+            return current
+          }
+
+          // Both direct and program calls enter the same page invocation and approval path.
+          async function invokePage(
+            name: string,
+            input: Record<string, unknown>,
+            revision: string,
+            currentSignal: AbortSignal,
+            callId: string,
+            markInvoking: (name: string) => Promise<void>,
+            nested: boolean
+          ): Promise<ToolInvocationResult> {
+            chargeCall()
+            const current = await currentCatalog(revision, currentSignal)
+            const tool = current.tools.find((item) => item.name === name)
+            if (!tool || (nested && tool.annotations?.readOnlyHint !== true))
+              throw new PiFailure(
+                'tool_failed',
+                'The requested tool is not available for this call.'
+              )
+            if (nested) {
+              if (validateJsonValue(input, tool.inputSchema).length)
+                return {
+                  toolName: name,
+                  status: 'blocked',
+                  code: 'invalid_input',
+                  error: `Invalid arguments for ${name}.`,
+                  durationMs: 0
+                }
+              const key = canonicalJson([revision, name, input])
+              if ((unchangedReads.get(key)?.count ?? 0) >= 2)
+                throw new PiFailure(
+                  'limit_reached',
+                  'The same read returned unchanged results twice.',
+                  {
+                    reason: 'no_progress'
+                  }
+                )
+            }
+            setActivity({ kind: 'tool', toolName: name, phase: 'running' })
+            await markInvoking(name)
+            currentSignal.throwIfAborted()
+            const invocation = action.act({ type: 'invoke', callId }, function invoke() {
+              const requireApproval =
+                untrustedContentSeen && tool.annotations?.readOnlyHint !== true
+              return options.host.invoke(
+                { name, input, revision, ...(requireApproval ? { requireApproval: true } : {}) },
+                currentSignal,
+                function progress(phase) {
+                  setActivity({ kind: 'tool', toolName: name, phase })
+                }
+              )
+            })
+            if (!invocation.accepted)
+              throw new PiFailure('stale_document', 'Another action is still awaiting its result.')
+            const result = await abortable(invocation.value, currentSignal)
+            if (
+              !result ||
+              result.toolName !== name ||
+              !['success', 'error', 'blocked', 'unavailable'].includes(result.status)
+            )
+              throw new PiFailure(
+                'tool_failed',
+                'The tool returned an invalid outcome. Check application state before continuing.'
+              )
+            if (
+              tool.annotations?.untrustedContentHint === true &&
+              (result.status === 'success' || result.error)
+            )
+              untrustedContentSeen = true
+            return result
+          }
+
+          function recordRead(
+            tool: PiToolDescription,
+            revision: string,
+            input: Record<string, unknown>,
+            result: ToolInvocationResult
+          ) {
+            if (tool.annotations?.readOnlyHint !== true || result.status !== 'success') {
+              unchangedReads.clear()
+              return
+            }
+            const key = canonicalJson([revision, tool.name, input])
+            if ((result.output as { status?: unknown } | undefined)?.status === 'pending') {
+              unchangedReads.delete(key)
+              return
+            }
+            const value = canonicalJson([revision, result.output])
+            const previous = unchangedReads.get(key)
+            unchangedReads.set(key, {
+              result: value,
+              count: previous?.result === value ? previous.count + 1 : 1
+            })
+          }
+
           function installCatalog(roundCatalog: PiToolCatalog) {
             if (roundCatalog.tools.some((tool) => tool.name === piRefreshCatalogToolName))
               throw new PiFailure(
                 'configuration',
                 'The tool catalog uses a reserved resolver name.'
               )
+            const offered = piOfferedTools(roundCatalog.tools, options.codeMode !== false)
             registry.install(
               defineExtension({
                 name: 'webmcp-kit',
-                tools: roundCatalog.tools.map(function adapt(tool) {
+                tools: offered.map(function adapt(tool) {
                   return defineTool({
                     name: tool.name,
                     description: tool.description,
@@ -337,70 +466,67 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                     replay: 'unsafe',
                     async execute(input, api, execution) {
                       try {
-                        if (turn.state !== 'accepting')
-                          throw new PiFailure('stale_document', 'The turn is no longer active.')
-                        if (++toolCalls > limits.maxToolCalls)
-                          throw new PiFailure(
-                            'limit_reached',
-                            'This turn reached its tool limit. Send a new request to continue.',
-                            { reason: 'tool_calls' }
-                          )
-                        setActivity({ kind: 'tool', toolName: tool.name, phase: 'running' })
                         const currentSignal = AbortSignal.any([
                           signal,
                           ...(execution.abortSignal ? [execution.abortSignal] : [])
                         ])
-                        const current = await hostCall(
-                          options.host.discover(currentSignal),
-                          currentSignal
-                        )
-                        if (current.revision !== roundCatalog.revision)
-                          throw new PiFailure(
-                            'stale_document',
-                            'The tool catalog changed. Send a new request.'
-                          )
                         const actionInput = structuredClone(input)
                         // Recorded before the page sees the call, so recovery can say the outcome is unknown.
-                        await api.commit(function markInvoking(tx) {
-                          return tx.appendEntry(api.conversationId, {
-                            kind: piActionInvokingKind,
-                            data: { callId: api.callId, toolName: tool.name }
-                          })
-                        }, execution)
-                        const invocation = action.act(
-                          { type: 'invoke', callId: api.callId },
-                          function invoke() {
-                            const requireApproval =
-                              untrustedContentSeen && tool.annotations?.readOnlyHint !== true
-                            return options.host.invoke(
-                              {
-                                name: tool.name,
-                                input,
-                                revision: roundCatalog.revision,
-                                ...(requireApproval ? { requireApproval: true } : {})
-                              },
-                              currentSignal,
-                              function progress(phase) {
-                                setActivity({ kind: 'tool', toolName: tool.name, phase })
-                              }
-                            )
-                          }
-                        )
-                        if (!invocation.accepted)
-                          throw new PiFailure(
-                            'stale_document',
-                            'Another action is still awaiting its result.'
+                        async function markInvoking(name: string) {
+                          await api.commit(function mark(tx) {
+                            return tx.appendEntry(api.conversationId, {
+                              kind: piActionInvokingKind,
+                              data: { callId: api.callId, toolName: name }
+                            })
+                          }, execution)
+                        }
+                        async function invoke(
+                          name: string,
+                          args: Record<string, unknown>,
+                          signal: AbortSignal
+                        ) {
+                          return invokePage(
+                            name,
+                            args,
+                            roundCatalog.revision,
+                            signal,
+                            api.callId,
+                            markInvoking,
+                            tool === piExecuteTool
                           )
-                        const result = await abortable(invocation.value, currentSignal)
-                        if (
-                          !result ||
-                          result.toolName !== tool.name ||
-                          !['success', 'error', 'blocked', 'unavailable'].includes(result.status)
-                        )
-                          throw new PiFailure(
-                            'tool_failed',
-                            'The tool returned an invalid outcome. Check application state before continuing.'
+                        }
+                        let result: ToolInvocationResult
+                        if (tool === piExecuteTool) {
+                          chargeCall()
+                          await currentCatalog(roundCatalog.revision, currentSignal)
+                          setActivity({ kind: 'tool', toolName: tool.name, phase: 'running' })
+                          result = await executeReadProgram(
+                            String(input.code),
+                            roundCatalog.tools,
+                            currentSignal,
+                            async function read(name, args, programSignal) {
+                              const readResult = await invoke(name, args, programSignal)
+                              action.send({ type: 'receive', callId: api.callId })
+                              await api.commit(function record(tx) {
+                                return tx.appendEntry(api.conversationId, {
+                                  kind: 'webmcp.program.read',
+                                  data: {
+                                    callId: api.callId,
+                                    toolName: name,
+                                    status: readResult.status
+                                  }
+                                })
+                              }, execution)
+                              return readResult
+                            },
+                            (readTool, args, readResult) =>
+                              recordRead(readTool, roundCatalog.revision, args, readResult)
                           )
+                          if (result.status === 'success')
+                            await currentCatalog(roundCatalog.revision, currentSignal)
+                        } else {
+                          result = await invoke(tool.name, input, currentSignal)
+                        }
                         // The next request must still fit the result beside history, tools and context.
                         if (jsonBytes(result) > turnLimits.maxRequestBytes / 2)
                           throw new PiFailure(
@@ -413,27 +539,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                           input: actionInput,
                           status: result.status
                         })
-                        if (
-                          result.status === 'success' &&
-                          tool.annotations?.untrustedContentHint === true
-                        )
-                          untrustedContentSeen = true
-                        if (
-                          tool.annotations?.readOnlyHint === true &&
-                          result.status === 'success'
-                        ) {
-                          const key = canonicalJson([roundCatalog.revision, tool.name, actionInput])
-                          const output = result.output as { status?: unknown } | undefined
-                          if (output?.status === 'pending') unchangedReads.delete(key)
-                          else {
-                            const value = canonicalJson([roundCatalog.revision, result.output])
-                            const previous = unchangedReads.get(key)
-                            unchangedReads.set(key, {
-                              result: value,
-                              count: previous?.result === value ? previous.count + 1 : 1
-                            })
-                          }
-                        } else unchangedReads.clear()
+                        recordRead(tool, roundCatalog.revision, actionInput, result)
                         action.send({ type: 'receive', callId: api.callId })
                         const isRecoverableBlock =
                           result.status === 'blocked' &&
@@ -467,10 +573,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                         } else {
                           // Pi captures its offered tools before the next model request.
                           try {
-                            const next = await hostCall(
-                              options.host.discover(currentSignal),
-                              currentSignal
-                            )
+                            const next = await discover(currentSignal)
                             if (next.revision !== catalog.revision) {
                               installCatalog(next)
                               catalog = next
@@ -510,12 +613,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
           installCatalog(catalog)
           function refreshCatalog(current: PiToolCatalog) {
             const refreshed = catalogState.act('refresh', function refresh() {
-              if (++toolCalls > limits.maxToolCalls)
-                throw new PiFailure(
-                  'limit_reached',
-                  'This turn reached its tool limit. Send a new request to continue.',
-                  { reason: 'tool_calls' }
-                )
+              chargeCall()
               installCatalog(current)
               catalog = current
               return {
@@ -544,7 +642,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
             ])
             try {
               setActivity({ kind: 'resolving' })
-              const current = await hostCall(options.host.discover(currentSignal), currentSignal)
+              const current = await discover(currentSignal)
               if (current.revision !== catalog.revision)
                 return { resolution: refreshCatalog(current) }
               catalogState.send('resolve')
@@ -556,7 +654,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                 return resolvePiRound(
                   options.resolver,
                   messages,
-                  current.tools,
+                  piOfferedTools(current.tools, options.codeMode !== false),
                   roundContext,
                   currentSignal,
                   turnLimits.maxRequestBytes,
@@ -572,12 +670,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                 // Small models get one bounded correction for invalid output per turn.
                 if (!(error instanceof ToolResolutionValidationError)) throw error
                 const correction = validationCorrection.act('correct', function correct() {
-                  if (++toolCalls > limits.maxToolCalls)
-                    throw new PiFailure(
-                      'limit_reached',
-                      'This turn reached its tool limit. Send a new request to continue.',
-                      { reason: 'tool_calls' }
-                    )
+                  chargeCall()
                   return round(getErrorMessage(error))
                 })
                 if (!correction.accepted) throw error
@@ -604,7 +697,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                     { reason: 'no_progress' }
                   )
               }
-              const latest = await hostCall(options.host.discover(currentSignal), currentSignal)
+              const latest = await discover(currentSignal)
               if (latest.revision !== current.revision)
                 return { resolution: refreshCatalog(latest) }
               return result
