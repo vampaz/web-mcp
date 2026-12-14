@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { registerTool, setConfirmationHandler } from '@vampaz/webmcp-kit'
+import { createToolTraceStore, registerTool, setConfirmationHandler } from '@vampaz/webmcp-kit'
 import { clearToolsForTest } from '../../core/src/registry'
 import { createRegistryToolHost } from './tool-host'
 
@@ -140,4 +140,42 @@ it('cancels a forced approval without running the tool', async function test() {
 
   await expect(pending).resolves.toMatchObject({ status: 'error', code: 'cancelled' })
   expect(execute).not.toHaveBeenCalled()
+})
+
+it('forwards parentInvocationId and honors consequentialHint approval reason', async function test() {
+  const store = createToolTraceStore()
+  registerTool({
+    name: 'delete_record',
+    description: 'Delete a record.',
+    annotations: { consequentialHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    execute: () => ({ deleted: true })
+  })
+  const confirm = vi.fn(() => true)
+  setConfirmationHandler(confirm)
+  const host = createRegistryToolHost()
+  const signal = new AbortController().signal
+  const catalog = await host.discover(signal)
+
+  const result = await host.invoke(
+    {
+      name: 'delete_record',
+      input: {},
+      revision: catalog.revision,
+      requireApproval: true,
+      approvalReason: 'This action makes a significant change.',
+      parentInvocationId: 'prog_1'
+    },
+    signal
+  )
+
+  expect(result).toMatchObject({ status: 'success', parentInvocationId: 'prog_1' })
+  expect(confirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reason: 'This action makes a significant change.',
+      callerRequired: false
+    })
+  )
+  expect(store.getEntries()[0]?.parentInvocationId).toBe('prog_1')
+  store.destroy()
 })

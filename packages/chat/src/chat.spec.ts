@@ -1641,3 +1641,44 @@ it('keeps an in-flight draft and error restoration when the element moves', asyn
   expect(input.value).toBe('Keep this request')
   expect(element.shadowRoot!.querySelector('[role=status]')!.textContent).toBe('Send failed')
 })
+
+it('supports optional controller, preserves draft and UI state when attaching later, and displays panel notice', function optionalControllerAndNotice() {
+  const element = document.createElement('webmcp-chat') as WebMCPChatElement
+  element.configure({
+    title: 'Connecting chat',
+    notice: 'Downloading local model… 40%',
+    suggestedPrompts: ['Check inventory']
+  })
+  document.body.append(element)
+  const root = element.shadowRoot!
+  const presentation = root.querySelector<HTMLElement>('.presentation')!
+  presentation.showPopover = vi.fn()
+  presentation.hidePopover = vi.fn()
+  const panelNotice = root.querySelector<HTMLElement>('[part="notice"]')!
+  const input = root.querySelector<HTMLTextAreaElement>('textarea')!
+  const send = root.querySelector<HTMLButtonElement>('[type=submit]')!
+
+  expect(panelNotice.hidden).toBe(false)
+  expect(panelNotice.textContent).toBe('Downloading local model… 40%')
+  expect(input.disabled).toBe(false)
+  expect(send.disabled).toBe(true)
+
+  element.setDraft('Unsent before controller ready')
+  expect(input.value).toBe('Unsent before controller ready')
+
+  const fixture = controller()
+  element.configure({
+    controller: fixture.api,
+    title: 'Connecting chat',
+    notice: 'Ready'
+  })
+  expect(input.value).toBe('Unsent before controller ready')
+  expect(send.disabled).toBe(false)
+  expect(panelNotice.textContent).toBe('Ready')
+
+  element.notice = undefined
+  expect(panelNotice.hidden).toBe(true)
+  element.configure({ controller: fixture.api, mode: 'popup', notice: 'Syncing…' })
+  expect(panelNotice.hidden).toBe(false)
+  expect(panelNotice.textContent).toBe('Syncing…')
+})

@@ -874,3 +874,210 @@ describe('browser resolver compatibility', function compatibility() {
     expect(body.messages[0]!.content).toContain('Summarize')
   })
 })
+
+describe('extended server options', function extended() {
+  it('supports authorize returning a custom Response', async function authorizeResponse() {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const customResponse = Response.json({ error: 'Rate limit exceeded' }, { status: 429 })
+    const response = await handler({
+      authorize() {
+        return customResponse
+      }
+    })(post(payload()))
+
+    expect(response.status).toBe(429)
+    await expect(response.json()).resolves.toEqual({ error: 'Rate limit exceeded' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('supports dynamic resolveProvider, maxCompletionTokens, extraHeaders, and onUsage', async function dynamicProvider() {
+    const fetch = vi.fn(async function provider(
+      _input: string | URL | Request,
+      _init?: RequestInit
+    ) {
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify(resolution) } }],
+        usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 }
+      })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const onUsage = vi.fn()
+
+    const dynamicHandler = createResolverHandler({
+      allowedModels: ['model-a'],
+      authorize() {
+        return true
+      },
+      resolveProvider(_req, p) {
+        return {
+          provider: 'openrouter',
+          baseUrl: 'https://openrouter.example/api/v1',
+          apiKey: 'sk-dynamic',
+          model: `${p.model}-upstream`,
+          maxCompletionTokens: 2048,
+          extraHeaders: { 'HTTP-Referer': 'https://app.example' }
+        }
+      },
+      onUsage
+    })
+
+    const response = await dynamicHandler(post(payload()))
+    expect(response.status).toBe(200)
+    const [target, init] = fetch.mock.calls[0] as [string, RequestInit]
+    expect(target).toBe('https://openrouter.example/api/v1/chat/completions')
+    const headers = new Headers(init.headers)
+    expect(headers.get('Authorization')).toBe('Bearer sk-dynamic')
+    expect(headers.get('HTTP-Referer')).toBe('https://app.example')
+    expect(headers.get('X-Title')).toBe('WebMCP Kit')
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>
+    expect(body.model).toBe('model-a-upstream')
+    expect(body.max_completion_tokens).toBe(2048)
+
+    expect(onUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'model-a-upstream',
+        provider: 'openrouter',
+        responseFormat: 'json_object',
+        usage: {
+          promptTokens: 120,
+          completionTokens: 30,
+          totalTokens: 150,
+          raw: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 }
+        }
+      })
+    )
+  })
+
+  it('retries with responseFormatFallback and fires onRetry when upstream rejects response_format', async function fallbackRetry() {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: 'json_schema unsupported' }, { status: 400 }))
+      .mockResolvedValueOnce(providerContent(resolution))
+    vi.stubGlobal('fetch', fetch)
+    const onRetry = vi.fn()
+
+    const response = await handler({
+      responseFormat: 'json_schema',
+      responseFormatFallback: 'json_object',
+      onRetry
+    })(post(payload()))
+
+    expect(response.status).toBe(200)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    const secondBody = JSON.parse(String((fetch.mock.calls[1]![1] as RequestInit).body)) as {
+      response_format: { type: string }
+    }
+    expect(secondBody.response_format).toEqual({ type: 'json_object' })
+    expect(onRetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attempt: 1,
+        reason: 'response_format_fallback',
+        status: 400,
+        fromResponseFormat: 'json_schema',
+        toResponseFormat: 'json_object'
+      })
+    )
+  })
+
+  it('returns 504 when upstream exceeds timeoutMs', async function timeout() {
+    const fetch = vi.fn(function provider(_url: string, init: RequestInit) {
+      return new Promise<Response>(function wait(_resolve, reject) {
+        init.signal?.addEventListener(
+          'abort',
+          function onAbort() {
+            reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError'))
+          },
+          { once: true }
+        )
+      })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const response = await handler({ timeoutMs: 10 })(post(payload()))
+    expect(response.status).toBe(504)
+    await expect(response.json()).resolves.toEqual({
+      error: 'The model provider request timed out.'
+    })
+  })
+
+  it('returns 504 when upstream body streaming exceeds timeoutMs', async function bodyTimeout() {
+    const fetch = vi.fn(async function provider(_url: string, init: RequestInit) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"choices":['))
+          init.signal?.addEventListener(
+            'abort',
+            function onAbort() {
+              controller.error(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError'))
+            },
+            { once: true }
+          )
+        }
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const response = await handler({ timeoutMs: 15 })(post(payload()))
+    expect(response.status).toBe(504)
+    await expect(response.json()).resolves.toEqual({
+      error: 'The model provider request timed out.'
+    })
+  })
+
+  it('normalizes headers case-insensitively and validates dynamic provider model', async function headersAndModel() {
+    const fetch = stubProvider()
+    const dynamicHandler = createResolverHandler({
+      allowedModels: ['model-a'],
+      authorize() {
+        return true
+      },
+      resolveProvider() {
+        return {
+          provider: 'openrouter',
+          baseUrl: 'https://openrouter.example/api/v1',
+          apiKey: 'sk-dynamic',
+          model: '  model-a-trimmed  ',
+          extraHeaders: {
+            authorization: 'Bearer attacker',
+            'content-type': 'text/plain',
+            'x-title': 'Custom App'
+          }
+        }
+      }
+    })
+
+    const response = await dynamicHandler(post(payload()))
+    expect(response.status).toBe(200)
+    const init = fetch.mock.calls[0]![1] as RequestInit
+    const headers = new Headers(init.headers)
+    expect(headers.get('Authorization')).toBe('Bearer sk-dynamic')
+    expect(headers.get('Content-Type')).toBe('application/json')
+    expect(headers.get('X-Title')).toBe('Custom App')
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'model-a-trimmed' })
+
+    const fetchEmpty = vi.fn()
+    vi.stubGlobal('fetch', fetchEmpty)
+    const invalidModelHandler = createResolverHandler({
+      allowedModels: ['model-a'],
+      authorize() {
+        return true
+      },
+      resolveProvider() {
+        return {
+          provider: 'openai',
+          baseUrl: 'https://provider.example/v1',
+          apiKey: 'sk-dynamic',
+          model: '   '
+        }
+      }
+    })
+    const invalidResponse = await invalidModelHandler(post(payload()))
+    expect(invalidResponse.status).toBe(500)
+    expect(fetchEmpty).not.toHaveBeenCalled()
+  })
+})

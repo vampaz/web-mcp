@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearToolsForTest, invokeTool, listTools } from './registry'
-import { inferFormInputSchema, registerFormTool } from './forms'
+import {
+  handleDeclarativeFormSubmit,
+  inferFormInputSchema,
+  registerFormTool,
+  type WebMCPSubmitEvent
+} from './forms'
 
 interface DocumentWithModelContext extends Document {
   modelContext?: {
@@ -689,5 +694,202 @@ describe('form helpers', () => {
       'input:priority',
       'change:priority'
     ])
+  })
+
+  it('infers annotations, fieldset/aria descriptions, descriptive select options, and extended input types', () => {
+    document.body.innerHTML = `
+      <form>
+        <fieldset toolparamdescription="Preferred seating area">
+          <label><input type="radio" name="seating" value="indoor" /> Indoor</label>
+          <label><input type="radio" name="seating" value="patio" /> Patio</label>
+        </fieldset>
+        <input name="notes" aria-description="Dietary restrictions or allergies" />
+        <label>When <input name="when" type="datetime-local" /></label>
+        <label>Site <input name="site" type="url" /></label>
+        <label>Phone <input name="phone" type="tel" /></label>
+        <label>Rating <input name="rating" type="range" min="1" max="5" /></label>
+        <label>Country
+          <select name="country">
+            <option value="US">United States</option>
+            <option value="CA">Canada</option>
+          </select>
+        </label>
+      </form>
+    `
+    const form = document.querySelector('form')!
+    const schema = inferFormInputSchema(form)
+
+    expect(schema.properties?.seating).toEqual({
+      type: 'string',
+      description: 'Preferred seating area',
+      enum: ['indoor', 'patio']
+    })
+    expect(schema.properties?.notes).toEqual({
+      type: 'string',
+      description: 'Dietary restrictions or allergies'
+    })
+    expect(schema.properties?.when).toEqual({
+      type: 'string',
+      format: 'date-time',
+      description: 'When'
+    })
+    expect(schema.properties?.site).toEqual({
+      type: 'string',
+      format: 'uri',
+      description: 'Site'
+    })
+    expect(schema.properties?.phone).toEqual({
+      type: 'string',
+      pattern: '^\\+?[0-9\\s().-]{3,32}$',
+      maxLength: 32,
+      description: 'Phone'
+    })
+    expect(schema.properties?.rating).toEqual({
+      type: 'number',
+      minimum: 1,
+      maximum: 5,
+      description: 'Rating'
+    })
+    expect(schema.properties?.country).toEqual({
+      type: 'string',
+      description: 'Country',
+      enum: ['US', 'CA'],
+      anyOf: [
+        { const: 'US', title: 'United States' },
+        { const: 'CA', title: 'Canada' }
+      ]
+    })
+
+    const registration = registerFormTool({
+      form,
+      name: 'reserve_table',
+      description: 'Reserve a table using the visible form fields.',
+      annotations: { consequentialHint: true }
+    })
+    expect(registration.tool.annotations).toEqual({ consequentialHint: true })
+  })
+
+  it('responds with structured field errors and results for declarative agent submits', async () => {
+    document.body.innerHTML = `
+      <form>
+        <input name="party_size" type="number" min="1" value="0" />
+        <input name="email" type="email" value="a@b.com" />
+      </form>
+    `
+    const form = document.querySelector('form')!
+    const respondWith = vi.fn()
+    let submitPromise!: Promise<unknown>
+    form.addEventListener('submit', function onSubmit(event) {
+      const submitEvent = Object.assign(event, {
+        agentInvoked: true,
+        respondWith(promise: Promise<unknown>) {
+          respondWith(promise)
+        }
+      }) as WebMCPSubmitEvent
+      submitPromise = handleDeclarativeFormSubmit({
+        event: submitEvent,
+        onSubmit() {
+          return { saved: true }
+        }
+      })
+    })
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(respondWith).toHaveBeenCalledOnce()
+    const agentResponse = await respondWith.mock.calls[0]![0]
+    expect(agentResponse).toEqual([
+      expect.objectContaining({
+        field: 'party_size',
+        value: '0'
+      })
+    ])
+    await expect(submitPromise).resolves.toMatchObject({
+      agentInvoked: true,
+      errors: [expect.objectContaining({ field: 'party_size' })]
+    })
+
+    form.querySelector<HTMLInputElement>('input[name="party_size"]')!.value = '4'
+    respondWith.mockClear()
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(respondWith).toHaveBeenCalledOnce()
+    await expect(respondWith.mock.calls[0]![0]).resolves.toEqual({ saved: true })
+  })
+
+  it('surfaces submitError instead of result and settles validate/onValidationError exceptions', async () => {
+    document.body.innerHTML = `<form><input name="note" value="ok" /></form>`
+    const form = document.querySelector('form')!
+    const respondWith = vi.fn()
+    let submitPromise!: Promise<unknown>
+    let mode: 'submit-throws' | 'validate-throws' | 'on-error-throws' = 'submit-throws'
+
+    form.addEventListener('submit', function onSubmit(event) {
+      const submitEvent = Object.assign(event, {
+        agentInvoked: true,
+        respondWith(promise: Promise<unknown>) {
+          respondWith(promise)
+        }
+      }) as WebMCPSubmitEvent
+      submitPromise = handleDeclarativeFormSubmit({
+        event: submitEvent,
+        validate() {
+          if (mode === 'validate-throws') throw new Error('validate boom')
+          if (mode === 'on-error-throws') return [{ field: 'note', message: 'bad note' }]
+          return []
+        },
+        onValidationError() {
+          if (mode === 'on-error-throws') throw new Error('onValidationError boom')
+        },
+        onSubmit() {
+          throw new Error('submit boom')
+        }
+      })
+    })
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await expect(respondWith.mock.calls[0]![0]).resolves.toEqual({
+      error: 'submit boom',
+      code: 'SUBMIT_FAILED',
+      retryable: true
+    })
+    await expect(submitPromise).resolves.toEqual({
+      agentInvoked: true,
+      submitError: { error: 'submit boom', code: 'SUBMIT_FAILED', retryable: true }
+    })
+
+    mode = 'validate-throws'
+    respondWith.mockClear()
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await expect(submitPromise).resolves.toEqual({
+      agentInvoked: true,
+      submitError: { error: 'validate boom', code: 'SUBMIT_FAILED', retryable: true }
+    })
+
+    mode = 'on-error-throws'
+    respondWith.mockClear()
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await expect(submitPromise).resolves.toEqual({
+      agentInvoked: true,
+      submitError: { error: 'onValidationError boom', code: 'SUBMIT_FAILED', retryable: true }
+    })
+  })
+
+  it('warns when native WebMCP cannot enforce consequentialHint form approvals', () => {
+    ;(document as DocumentWithModelContext).modelContext = { registerTool: vi.fn() }
+    document.body.innerHTML = `<form toolautosubmit><label>Note <input name="note" /></label></form>`
+    const form = document.querySelector('form')!
+
+    const registration = registerFormTool({
+      form,
+      name: 'delete_note',
+      description: 'Delete the note from the current form for the signed-in user.',
+      annotations: { consequentialHint: true }
+    })
+
+    expect(registration.warnings).toContain(
+      'Native WebMCP form tools do not run the kit confirmation pipeline; enforce approval in the form submit handler.'
+    )
+    expect(registration.warnings).toContain(
+      'toolautosubmit submits this form without kit approval; do not combine it with confirmation.'
+    )
   })
 })

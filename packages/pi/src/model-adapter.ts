@@ -10,7 +10,7 @@ import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
 import type { Message } from '@earendil-works/pi-ai'
-import type { ToolResolution } from '@vampaz/webmcp-kit'
+import type { ResolverContextDiagnostic, ToolResolution } from '@vampaz/webmcp-kit'
 import { isContextOverflowError, piError } from './errors'
 
 export const piModel = { provider: 'webmcp', modelId: 'configured-resolver' }
@@ -19,6 +19,10 @@ export interface PiRoundResult {
   resolution: ToolResolution
   /** UTF-8 bytes of the request actually sent, used as the measured context size. */
   requestBytes?: number
+  /** UTF-8 bytes of the application context passed to the resolver. */
+  contextBytes?: number
+  /** Context-efficiency diagnostics detected for this round. */
+  warnings?: readonly ResolverContextDiagnostic[]
 }
 
 export function isPiContextOverflow(error: unknown) {

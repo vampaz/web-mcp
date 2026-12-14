@@ -201,3 +201,38 @@ it('keeps form-specific rule IDs and skips the generic property rule', () => {
   expect(issues.map((issue) => issue.id)).toContain('form-field-description')
   expect(issues.map((issue) => issue.id)).not.toContain('missing-property-description')
 })
+
+it('enforces W3C and Lighthouse length and annotation lint rules', () => {
+  const issues = lintTool({
+    name: 'search_customer_support_tickets_by_filter',
+    description: 'Search the workspace catalog. '.repeat(22),
+    annotations: {
+      readOnlyHint: true,
+      consequentialHint: true,
+      untrustedContentHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        customer_account_filter_identifier: {
+          type: 'string',
+          description: 'Filter value. '.repeat(14)
+        }
+      }
+    },
+    execute() {
+      return {}
+    }
+  })
+
+  expect(issues.map((issue) => issue.id)).toEqual(
+    expect.arrayContaining([
+      'name-too-long',
+      'description-too-long',
+      'property-name-too-long',
+      'property-description-too-long',
+      'explicit-false-annotation',
+      'contradictory-annotations'
+    ])
+  )
+})

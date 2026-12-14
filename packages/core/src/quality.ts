@@ -54,10 +54,25 @@ export function lintTool<TInput = Record<string, unknown>, TOutput = unknown>(
     })
   }
 
-  if (tool.description.trim().length < 40) {
+  if (tool.name.length > 30) {
+    issues.push({
+      id: 'name-too-long',
+      message: `Tool name "${tool.name}" is ${tool.name.length} characters; keep tool names at or below 30 characters.`
+    })
+  }
+
+  const trimmedDescription = tool.description.trim()
+  if (trimmedDescription.length < 40) {
     issues.push({
       id: 'description-too-short',
       message: 'Description is too short; explain when the agent should use this tool.'
+    })
+  }
+
+  if (trimmedDescription.length > 500) {
+    issues.push({
+      id: 'description-too-long',
+      message: `Description is ${trimmedDescription.length} characters; keep tool descriptions at or below 500 characters.`
     })
   }
 
@@ -90,6 +105,36 @@ export function lintTool<TInput = Record<string, unknown>, TOutput = unknown>(
       id: 'sensitive-read-only',
       message:
         'readOnlyHint is true, but the tool name suggests a sensitive action; use readOnlyHint only for safe reads.'
+    })
+  }
+
+  if (tool.annotations?.readOnlyHint === true && tool.annotations?.consequentialHint === true) {
+    issues.push({
+      id: 'contradictory-annotations',
+      message: 'readOnlyHint and consequentialHint cannot both be true on the same tool.'
+    })
+  }
+
+  for (const [key, value] of Object.entries(tool.annotations ?? {})) {
+    if (value === false) {
+      issues.push({
+        id: 'explicit-false-annotation',
+        message: `annotations.${key} is explicitly false; WebMCP annotations default to false and should only be declared when true.`
+      })
+    }
+  }
+
+  for (const [path, name] of findPropertyNamesTooLong(tool.inputSchema, 'inputSchema')) {
+    issues.push({
+      id: 'property-name-too-long',
+      message: `${path} parameter name "${name}" is ${name.length} characters; keep parameter names at or below 30 characters.`
+    })
+  }
+
+  for (const [path, length] of findPropertyDescriptionsTooLong(tool.inputSchema, 'inputSchema')) {
+    issues.push({
+      id: 'property-description-too-long',
+      message: `${path} description is ${length} characters; keep parameter descriptions at or below 150 characters.`
     })
   }
 
@@ -217,6 +262,54 @@ function findPropertiesWithoutDescription(schema: JsonSchema, path: string): str
   if (schema.additionalProperties && typeof schema.additionalProperties === 'object')
     found.push(
       ...findPropertiesWithoutDescription(
+        schema.additionalProperties,
+        `${path}.additionalProperties`
+      )
+    )
+  return found
+}
+
+function findPropertyNamesTooLong(schema: JsonSchema, path: string): [string, string][] {
+  const found: [string, string][] = []
+  for (const [name, child] of Object.entries(schema.properties ?? {})) {
+    const propertyPath = `${path}.properties.${name}`
+    if (name.length > 30) found.push([propertyPath, name])
+    found.push(...findPropertyNamesTooLong(child, propertyPath))
+  }
+  if (schema.items) found.push(...findPropertyNamesTooLong(schema.items, `${path}.items`))
+  for (const key of ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const) {
+    for (const [index, child] of (schema[key] ?? []).entries())
+      found.push(...findPropertyNamesTooLong(child, `${path}.${key}[${index}]`))
+  }
+  if (schema.not) found.push(...findPropertyNamesTooLong(schema.not, `${path}.not`))
+  if (schema.propertyNames)
+    found.push(...findPropertyNamesTooLong(schema.propertyNames, `${path}.propertyNames`))
+  if (schema.additionalProperties && typeof schema.additionalProperties === 'object')
+    found.push(
+      ...findPropertyNamesTooLong(schema.additionalProperties, `${path}.additionalProperties`)
+    )
+  return found
+}
+
+function findPropertyDescriptionsTooLong(schema: JsonSchema, path: string): [string, number][] {
+  const found: [string, number][] = []
+  for (const [name, child] of Object.entries(schema.properties ?? {})) {
+    const propertyPath = `${path}.properties.${name}`
+    const length = child.description?.trim().length ?? 0
+    if (length > 150) found.push([propertyPath, length])
+    found.push(...findPropertyDescriptionsTooLong(child, propertyPath))
+  }
+  if (schema.items) found.push(...findPropertyDescriptionsTooLong(schema.items, `${path}.items`))
+  for (const key of ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const) {
+    for (const [index, child] of (schema[key] ?? []).entries())
+      found.push(...findPropertyDescriptionsTooLong(child, `${path}.${key}[${index}]`))
+  }
+  if (schema.not) found.push(...findPropertyDescriptionsTooLong(schema.not, `${path}.not`))
+  if (schema.propertyNames)
+    found.push(...findPropertyDescriptionsTooLong(schema.propertyNames, `${path}.propertyNames`))
+  if (schema.additionalProperties && typeof schema.additionalProperties === 'object')
+    found.push(
+      ...findPropertyDescriptionsTooLong(
         schema.additionalProperties,
         `${path}.additionalProperties`
       )

@@ -746,16 +746,181 @@ it.each([undefined, null, {}, { available: 'yes' }] as unknown[])(
 
 it('checks scope and cancellation after an asynchronous guard', async function test() {
   const fixture = setup()
+  let calls = 0
   fixture.tool.guard = async function guard() {
-    fixture.tool.scope = function unavailable() {
-      return { available: false }
+    calls += 1
+    if (calls === 2) {
+      fixture.tool.scope = function unavailable() {
+        return { available: false }
+      }
     }
     return true
   }
   const pending = invokeTool({ toolName: 'set_counter', input: {} })
+  await Promise.resolve()
+  await Promise.resolve()
   fixture.approve(true)
   expect((await pending).code).toBe('scope_unavailable')
+  expect(calls).toBe(2)
   expect(fixture.execute).not.toHaveBeenCalled()
+})
+
+it('runs guard before confirmation and re-runs guard after approval', async function test() {
+  const order: string[] = []
+  let allowed = true
+  const execute = vi.fn(function execute() {
+    order.push('execute')
+    return 'ok'
+  })
+  registerTool(
+    defineTool({
+      name: 'transfer_funds',
+      description: 'Transfer funds after checking balance and confirmation.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      confirmation: { reason: 'Transfer?' },
+      guard() {
+        order.push('guard')
+        return allowed || 'Insufficient balance.'
+      },
+      execute
+    })
+  )
+  const confirm = vi.fn(function confirm() {
+    order.push('confirm')
+    return true
+  })
+  setConfirmationHandler(confirm)
+
+  allowed = false
+  const fastBlocked = await invokeTool({ toolName: 'transfer_funds', input: {} })
+  expect(fastBlocked).toMatchObject({
+    status: 'blocked',
+    code: 'guard_blocked',
+    error: 'Insufficient balance.',
+    stages: {
+      schema: 'passed',
+      guard: 'denied',
+      confirmation: 'skipped',
+      execute: 'skipped',
+      outputSchema: 'skipped'
+    }
+  })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(execute).not.toHaveBeenCalled()
+
+  order.length = 0
+  allowed = true
+  setConfirmationHandler(function driftDuringDialog() {
+    order.push('confirm')
+    allowed = false
+    return true
+  })
+  const driftBlocked = await invokeTool({ toolName: 'transfer_funds', input: {} })
+  expect(driftBlocked).toMatchObject({
+    status: 'blocked',
+    code: 'guard_blocked',
+    stages: {
+      schema: 'passed',
+      guard: 'denied',
+      confirmation: 'passed',
+      execute: 'skipped',
+      outputSchema: 'skipped'
+    }
+  })
+  expect(order).toEqual(['guard', 'confirm', 'guard'])
+  expect(execute).not.toHaveBeenCalled()
+
+  order.length = 0
+  allowed = true
+  setConfirmationHandler(function approveAll() {
+    order.push('confirm')
+    return true
+  })
+  const succeeded = await invokeTool({
+    toolName: 'transfer_funds',
+    input: {},
+    parentInvocationId: 'parent_1',
+    source: 'pi'
+  })
+  expect(succeeded).toMatchObject({
+    status: 'success',
+    output: 'ok',
+    source: 'pi',
+    parentInvocationId: 'parent_1',
+    inputBytes: 2,
+    outputBytes: 4,
+    stages: {
+      schema: 'passed',
+      guard: 'passed',
+      confirmation: 'passed',
+      execute: 'passed',
+      outputSchema: 'skipped'
+    }
+  })
+  expect(order).toEqual(['guard', 'confirm', 'guard', 'execute'])
+})
+
+it('classifies an execute rejection after abort as cancelled', async function test() {
+  const controller = new AbortController()
+  registerTool(
+    defineTool({
+      name: 'slow_action',
+      description: 'Run an async action that rejects on abort.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      async execute(_input, context) {
+        return new Promise<string>(function wait(_resolve, reject) {
+          context.signal?.addEventListener(
+            'abort',
+            function onAbort() {
+              reject(new Error('Fetch aborted'))
+            },
+            { once: true }
+          )
+        })
+      }
+    })
+  )
+  const pending = invokeTool({ toolName: 'slow_action', input: {}, signal: controller.signal })
+  controller.abort()
+  await expect(pending).resolves.toMatchObject({
+    status: 'error',
+    code: 'cancelled'
+  })
+})
+
+it('requires confirmation when consequentialHint is true', async function test() {
+  const execute = vi.fn(() => 'done')
+  registerTool(
+    defineTool({
+      name: 'commit_order',
+      description: 'Commit the final order for processing.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      annotations: { consequentialHint: true },
+      execute
+    })
+  )
+  const confirm = vi.fn(() => false)
+  setConfirmationHandler(confirm)
+
+  const blocked = await invokeTool({ toolName: 'commit_order', input: {} })
+  expect(confirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reason: 'This action makes a significant change.',
+      callerRequired: false
+    })
+  )
+  expect(blocked).toMatchObject({
+    status: 'blocked',
+    code: 'confirmation_denied',
+    stages: {
+      schema: 'passed',
+      guard: 'skipped',
+      confirmation: 'denied',
+      execute: 'skipped',
+      outputSchema: 'skipped'
+    }
+  })
+  expect(execute).not.toHaveBeenCalled()
 })
 
 it('emits correlated confirmation events around approval', async () => {
@@ -779,6 +944,7 @@ it('emits correlated confirmation events around approval', async () => {
   ])
   expect(events[2]?.detail).toEqual({
     id: 'call_1',
+    invocationId: 'call_1',
     toolName: 'set_counter',
     source: 'pi',
     approved: true
@@ -802,9 +968,8 @@ it('gives event subscribers their own copies of input and result', async () => {
     })
   )
   const unsubscribe = subscribeWebMCPKitEvents(function redact(event) {
-    const detail = event.detail as Record<string, unknown>
-    if (event.type === 'invoked') (detail.input as Record<string, unknown>).note = 'changed'
-    if (event.type === 'succeeded') detail.output = '[redacted]'
+    if (event.type === 'invoked') (event.detail.input as Record<string, unknown>).note = 'changed'
+    if (event.type === 'succeeded') event.detail.output = '[redacted]'
   })
   const result = await invokeTool({ toolName: 'echo_note', input: { note: 'original' } })
   unsubscribe()
@@ -876,8 +1041,7 @@ it('preserves partial application failures without exposing mutable details to l
     })
   )
   const unsubscribe = subscribeWebMCPKitEvents(function tamper(event) {
-    if (event.type === 'failed')
-      (event.detail as { details: { accepted: number } }).details.accepted = 99
+    if (event.type === 'failed') (event.detail.details as { accepted: number }).accepted = 99
   })
   const result = await invokeTool({ toolName: 'accept_proposals', input: {} })
   unsubscribe()
@@ -911,3 +1075,31 @@ it('omits non-JSON error details', async () => {
   })
   expect((await invokeTool({ toolName: 'read_value', input: {} })).details).toBeUndefined()
 })
+
+it.each([
+  { approved: true, expectedStage: 'passed' },
+  { approved: false, expectedStage: 'denied' }
+] as const)(
+  'records confirmation stage "$expectedStage" when tool becomes unavailable after settlement',
+  async function postSettlementAvailability({ approved, expectedStage }) {
+    const fixture = setup()
+    const pending = invokeTool({ toolName: 'set_counter', input: {} })
+    fixture.tool.scope = function unavailable() {
+      return { available: false, reason: 'State changed during approval.' }
+    }
+    fixture.approve(approved)
+    const result = await pending
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      code: 'scope_unavailable',
+      stages: {
+        schema: 'passed',
+        guard: 'skipped',
+        confirmation: expectedStage,
+        execute: 'skipped',
+        outputSchema: 'skipped'
+      }
+    })
+    expect(fixture.execute).not.toHaveBeenCalled()
+  }
+)

@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setConfirmationHandler } from './confirmation'
 import { defineTool } from './define-tool'
-import { assertWebMCPIntegration, getIntegrationHealthReport } from './diagnostics'
+import {
+  assertWebMCPIntegration,
+  diagnoseResolverContext,
+  getIntegrationHealthReport
+} from './diagnostics'
 import { clearToolsForTest, registerTool } from './registry'
 
 describe('integration diagnostics', () => {
@@ -183,6 +187,62 @@ describe('integration diagnostics', () => {
       expect.objectContaining({
         id: 'resolver-ready',
         severity: 'info'
+      })
+    )
+  })
+
+  it('diagnoses large context, large output, and full datasets alongside paginated tools', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const diagnostics = diagnoseResolverContext({
+      context: {
+        summary: 'x'.repeat(20_000),
+        items: Array.from({ length: 30 }, (_, index) => ({ id: index }))
+      },
+      lastOutput: {
+        rows: Array.from({ length: 200 }, (_, index) => ({ id: index, name: 'item' }))
+      },
+      tools: [
+        {
+          name: 'list_items',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              cursor: { type: 'string' },
+              pageSize: { type: 'integer' }
+            }
+          }
+        }
+      ]
+    })
+
+    expect(diagnostics.map((d) => d.id)).toEqual([
+      'large-context',
+      'large-output',
+      'unpaginated-context-dataset'
+    ])
+    expect(warn).toHaveBeenCalledTimes(3)
+    warn.mockRestore()
+  })
+
+  it('warns when a consequentialHint tool lacks an app confirmation handler', () => {
+    registerTool(
+      defineTool({
+        name: 'delete_draft',
+        description: 'Delete the draft permanently after confirmation.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        annotations: { consequentialHint: true },
+        execute() {
+          return { deleted: true }
+        }
+      })
+    )
+
+    const report = getIntegrationHealthReport()
+    expect(report.status).toBe('warning')
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({
+        id: 'missing-confirmation-handler:delete_draft',
+        severity: 'warning'
       })
     )
   })

@@ -434,3 +434,62 @@ it('is idempotent and does not dispose the borrowed resolver or app tools', asyn
   expect(destroy).toHaveBeenCalledOnce()
   expect(dispose).not.toHaveBeenCalled()
 })
+
+it('supports existing element, markdown option, configureChat, and setResolver', async function extendedOptions() {
+  const setResolver = vi.fn()
+  const next = { ...controller(), setResolver }
+  vi.mocked(createPiHarness).mockResolvedValue(next)
+  const existing = document.createElement(
+    'webmcp-chat'
+  ) as import('@vampaz/webmcp-kit/chat').WebMCPChatElement
+  document.body.append(existing)
+
+  const assistant = mountAssistant({
+    element: existing,
+    session,
+    resolver,
+    markdown: true,
+    chat: { title: 'Initial Title' }
+  })
+  await assistant.ready
+
+  expect(assistant.element).toBe(existing)
+  expect(existing.shadowRoot!.querySelector('h2')!.textContent).toBe('Initial Title')
+
+  assistant.configureChat({ title: 'Updated Title' })
+  expect(existing.shadowRoot!.querySelector('h2')!.textContent).toBe('Updated Title')
+
+  const nextResolver: ToolResolver = { ...resolver, name: 'Next resolver' }
+  assistant.setResolver(nextResolver)
+  expect(setResolver).toHaveBeenCalledWith(nextResolver)
+
+  await assistant.destroy()
+  expect(existing.isConnected).toBe(true)
+  existing.remove()
+  await Promise.resolve()
+})
+
+it('destroys the harness when deferred setResolver throws during mount', async function deferredSetResolverFailure() {
+  let resolveHarness!: (value: PiController) => void
+  vi.mocked(createPiHarness).mockReturnValue(
+    new Promise<PiController>(function wait(resolve) {
+      resolveHarness = resolve
+    })
+  )
+  const container = document.createElement('div')
+  const assistant = mountAssistant({ container, session, resolver })
+  const nextResolver: ToolResolver = { ...resolver, name: 'Replacement resolver' }
+  assistant.setResolver(nextResolver)
+
+  const destroy = vi.fn(async function destroy() {})
+  const setResolver = vi.fn(function setResolver() {
+    throw new Error('resolver failed')
+  })
+  resolveHarness({ ...controller(), setResolver, destroy })
+
+  await expect(assistant.ready).rejects.toThrow('resolver failed')
+  expect(setResolver).toHaveBeenCalledWith(nextResolver)
+  expect(destroy).toHaveBeenCalledOnce()
+  expect(assistant.controller).toBeUndefined()
+  expect(assistant.element).toBeUndefined()
+})

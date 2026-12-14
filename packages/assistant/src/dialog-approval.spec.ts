@@ -134,3 +134,34 @@ it('cancels and closes a pending approval', async function cancel() {
   expect(dialog.open).toBe(false)
   approval.cancel()
 })
+
+it('populates optional reason, tool, and input slots alongside or without data-approval-text', async function slots() {
+  const dialog = document.createElement('dialog')
+  dialog.innerHTML = `
+    <p data-approval-reason></p>
+    <code data-approval-tool></code>
+    <pre data-approval-input></pre>
+  `
+  document.body.append(dialog)
+  dialog.showModal = function showModal() {
+    this.open = true
+  }
+  dialog.close = function close() {
+    this.open = false
+  }
+  const approval = createDialogApproval(dialog)
+  const pending = approval.confirm({
+    tool,
+    input: { value: 42 },
+    reason: 'Update counter?'
+  })
+
+  expect(dialog.querySelector('[data-approval-reason]')!.textContent).toBe('Update counter?')
+  expect(dialog.querySelector('[data-approval-tool]')!.textContent).toBe('set_counter')
+  expect(dialog.querySelector('[data-approval-input]')!.textContent).toBe('{"value":42}')
+
+  dialog.returnValue = 'approve'
+  dialog.close()
+  dialog.dispatchEvent(new Event('close'))
+  await expect(pending).resolves.toBe(true)
+})

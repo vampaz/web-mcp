@@ -12,7 +12,10 @@ import type {
   ResolverEndpointRequest,
   ResolverHandler,
   ResolverHandlerOptions,
+  ResolverProviderSettings,
+  ResolverReasoningEffort,
   ResolverResponseError,
+  ResolverResponseFormat,
   ServerResolverProvider
 } from './interfaces/handler'
 import { readResolverRequest, ResolverRequestError } from './request'
@@ -22,8 +25,23 @@ const providers: readonly ServerResolverProvider[] = ['openai', 'openrouter', 'o
 const responseFormats = ['json_object', 'json_schema', 'text'] as const
 const reasoningEfforts = ['none', 'low', 'medium', 'high'] as const
 
-interface ResolverConfig extends ResolverHandlerOptions {
+interface NormalizedProviderConfig {
+  provider: ServerResolverProvider
   upstreamUrl: string
+  apiKey: string
+  model?: string
+  responseFormat?: ResolverResponseFormat
+  responseFormatFallback?: ResolverResponseFormat
+  maxTokens?: number
+  maxCompletionTokens?: number
+  temperature?: number
+  reasoningEffort?: ResolverReasoningEffort
+  extraHeaders?: Record<string, string>
+  timeoutMs?: number
+}
+
+interface ResolverConfig extends ResolverHandlerOptions {
+  staticProvider?: NormalizedProviderConfig
   models: Set<string>
   maxBodyBytes: number
 }
@@ -42,11 +60,14 @@ export function createResolverHandler(options: ResolverHandlerOptions): Resolver
       if (request.signal.aborted) return cancelled()
       const decision = await authorize(config, request, payload)
       if (decision === 'cancelled' || request.signal.aborted) return cancelled()
+      if (decision instanceof Response) return decision
       if (decision !== 'allowed') return errorResponse('The request is not authorized.', 403)
       // Only authorized callers learn whether a model is outside the allowlist.
       if (!config.models.has(payload.model))
         return errorResponse('The requested model is not allowed.', 403)
-      return await resolveUpstream(config, payload, request.signal)
+      const providerConfig = await resolveProviderConfig(config, request, payload)
+      if (request.signal.aborted) return cancelled()
+      return await resolveUpstream(config, providerConfig, payload, request.signal)
     } catch (error) {
       if (error instanceof ResolverRequestError) return errorResponse(error.message, error.status)
       if (request.signal.aborted) return cancelled()
@@ -55,7 +76,7 @@ export function createResolverHandler(options: ResolverHandlerOptions): Resolver
   }
 }
 
-type AuthorizationDecision = 'allowed' | 'denied' | 'cancelled'
+type AuthorizationDecision = 'allowed' | 'denied' | 'cancelled' | Response
 
 async function authorize(
   config: ResolverConfig,
@@ -70,10 +91,35 @@ async function authorize(
       'The request was cancelled.'
     )
     if (request.signal.aborted) return 'cancelled'
+    if (decision instanceof Response) return decision
     return decision === true ? 'allowed' : 'denied'
   } catch {
     return request.signal.aborted ? 'cancelled' : 'denied'
   }
+}
+
+async function resolveProviderConfig(
+  config: ResolverConfig,
+  request: Request,
+  payload: ResolverEndpointRequest
+): Promise<NormalizedProviderConfig> {
+  if (!config.resolveProvider) return config.staticProvider!
+  const resolved = await raceAbort(
+    Promise.resolve(config.resolveProvider(request, copyPayload(payload))),
+    request.signal,
+    'The request was cancelled.'
+  )
+  return normalizeProviderSettings({
+    responseFormat: config.responseFormat,
+    responseFormatFallback: config.responseFormatFallback,
+    maxTokens: config.maxTokens,
+    maxCompletionTokens: config.maxCompletionTokens,
+    temperature: config.temperature,
+    reasoningEffort: config.reasoningEffort,
+    extraHeaders: config.extraHeaders,
+    timeoutMs: config.timeoutMs,
+    ...resolved
+  })
 }
 
 function copyPayload(payload: ResolverEndpointRequest): ResolverEndpointRequest {
@@ -82,18 +128,121 @@ function copyPayload(payload: ResolverEndpointRequest): ResolverEndpointRequest 
 
 async function resolveUpstream(
   config: ResolverConfig,
+  providerConfig: NormalizedProviderConfig,
   payload: ResolverEndpointRequest,
   signal: AbortSignal
 ): Promise<Response> {
   if (signal.aborted) return cancelled()
+  const primaryFormat: ResolverResponseFormat = providerConfig.responseFormat ?? 'json_object'
+  const fallbackFormat = providerConfig.responseFormatFallback
+  const startedAt = performance.now()
+
+  const firstAttempt = await fetchUpstreamAttempt(providerConfig, payload, primaryFormat, signal)
+  if ('earlyResponse' in firstAttempt) return firstAttempt.earlyResponse
+
+  let activeAttempt = firstAttempt
+  let activeFormat = primaryFormat
+  let response = firstAttempt.response
+  if (
+    !response.ok &&
+    (response.status === 400 || response.status === 422) &&
+    fallbackFormat &&
+    fallbackFormat !== primaryFormat
+  ) {
+    await cancelResponseBody(response)
+    await invokeHook(config.onRetry, {
+      attempt: 1,
+      reason: 'response_format_fallback',
+      status: response.status,
+      model: providerConfig.model ?? payload.model,
+      provider: providerConfig.provider,
+      fromResponseFormat: primaryFormat,
+      toResponseFormat: fallbackFormat
+    })
+    activeFormat = fallbackFormat
+    const retryAttempt = await fetchUpstreamAttempt(providerConfig, payload, fallbackFormat, signal)
+    if ('earlyResponse' in retryAttempt) return retryAttempt.earlyResponse
+    activeAttempt = retryAttempt
+    response = retryAttempt.response
+  }
+
+  if (!response.ok) {
+    await cancelResponseBody(response)
+    return providerFailed(response.status)
+  }
+
+  let payloadBody: unknown
+  try {
+    payloadBody = await response.json()
+  } catch {
+    if (signal.aborted) return cancelled()
+    if (activeAttempt.timeoutSignal?.aborted) return providerTimedOut()
+    return invalidProviderResponse()
+  }
+
+  const usage = readUsage(payloadBody)
+  await invokeHook(config.onUsage, {
+    model: providerConfig.model ?? payload.model,
+    provider: providerConfig.provider,
+    durationMs: Math.round(performance.now() - startedAt),
+    responseFormat: activeFormat,
+    ...(usage ? { usage } : {})
+  })
+
+  let content: string
+  try {
+    content = readProviderContent(payloadBody)
+  } catch {
+    return invalidProviderResponse()
+  }
+
+  let resolution: unknown
+  try {
+    resolution = JSON.parse(normalizeJsonText(content, 'The model provider'))
+  } catch {
+    return invalidResolution()
+  }
+
   const singleStep = payload.singleStep === true || payload.purpose === 'summary'
-  const structured = config.responseFormat === 'json_schema'
+  const structured = activeFormat === 'json_schema'
+  const wrapped = structured && singleStep
+  if (wrapped) {
+    const action = isRecord(resolution) ? resolution.action : undefined
+    if (!isValidResolution(action, payload, true)) return invalidResolution()
+    if (validateJsonValue(resolution, activeAttempt.responseSchema).length > 0)
+      return invalidResolution()
+    if (signal.aborted) return cancelled()
+    return resolutionResponse(action as ToolResolution)
+  }
+
+  if (!isValidResolution(resolution, payload, singleStep)) return invalidResolution()
+  if (signal.aborted) return cancelled()
+  return resolutionResponse(resolution as ToolResolution)
+}
+
+async function fetchUpstreamAttempt(
+  providerConfig: NormalizedProviderConfig,
+  payload: ResolverEndpointRequest,
+  format: ResolverResponseFormat,
+  signal: AbortSignal
+): Promise<
+  | {
+      response: Response
+      responseSchema: ReturnType<typeof createToolResolutionSchema>
+      timeoutSignal?: AbortSignal
+    }
+  | { earlyResponse: Response }
+> {
+  if (signal.aborted) return { earlyResponse: cancelled() }
+  const singleStep = payload.singleStep === true || payload.purpose === 'summary'
+  const structured = format === 'json_schema'
   const wrapped = structured && singleStep
   const responseSchema = wrapped
     ? createStructuredToolResolutionSchema(payload.tools, payload.purpose)
     : createToolResolutionSchema(payload.tools, singleStep, payload.purpose)
+  const model = providerConfig.model ?? payload.model
   const body = {
-    model: payload.model,
+    model,
     messages: createResolverMessages(
       payload.message,
       payload.tools,
@@ -110,71 +259,78 @@ async function resolveUpstream(
             schema: responseSchema
           }
         }
-      : { type: config.responseFormat ?? 'json_object' },
-    ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-    ...(config.maxTokens !== undefined ? { max_tokens: config.maxTokens } : {}),
-    ...(config.reasoningEffort !== undefined ? { reasoning_effort: config.reasoningEffort } : {})
+      : { type: format },
+    ...(providerConfig.temperature !== undefined
+      ? { temperature: providerConfig.temperature }
+      : {}),
+    ...(providerConfig.maxTokens !== undefined ? { max_tokens: providerConfig.maxTokens } : {}),
+    ...(providerConfig.maxCompletionTokens !== undefined
+      ? { max_completion_tokens: providerConfig.maxCompletionTokens }
+      : {}),
+    ...(providerConfig.reasoningEffort !== undefined
+      ? { reasoning_effort: providerConfig.reasoningEffort }
+      : {})
   }
 
-  let response: Response
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${config.apiKey}`
+  const headers = new Headers(providerConfig.extraHeaders)
+  if (providerConfig.provider === 'openrouter' && !headers.has('X-Title')) {
+    headers.set('X-Title', 'WebMCP Kit')
   }
-  if (config.provider === 'openrouter') headers['X-Title'] = 'WebMCP Kit'
+  headers.set('Content-Type', 'application/json')
+  headers.set('Authorization', `Bearer ${providerConfig.apiKey}`)
+  const timeoutSignal =
+    providerConfig.timeoutMs !== undefined
+      ? AbortSignal.timeout(providerConfig.timeoutMs)
+      : undefined
+  const fetchSignal = timeoutSignal ? AbortSignal.any([signal, timeoutSignal]) : signal
+
   try {
-    response = await fetch(config.upstreamUrl, {
+    const response = await fetch(providerConfig.upstreamUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal,
+      signal: fetchSignal,
       redirect: 'error'
     })
+    return { response, responseSchema, timeoutSignal }
   } catch {
-    return signal.aborted ? cancelled() : providerFailed()
+    if (signal.aborted) return { earlyResponse: cancelled() }
+    if (timeoutSignal?.aborted) return { earlyResponse: providerTimedOut() }
+    return { earlyResponse: providerFailed() }
   }
+}
 
-  if (!response.ok) {
-    try {
-      await response.body?.cancel()
-    } catch {
-      // The response body is already closed.
-    }
-    return providerFailed(response.status)
-  }
-
-  let payloadBody: unknown
+async function cancelResponseBody(response: Response): Promise<void> {
   try {
-    payloadBody = await response.json()
+    await response.body?.cancel()
   } catch {
-    return signal.aborted ? cancelled() : invalidProviderResponse()
+    // The response body is already closed.
   }
+}
 
-  let content: string
+async function invokeHook<T>(
+  hook: ((arg: T) => void | Promise<void>) | undefined,
+  arg: T
+): Promise<void> {
+  if (!hook) return
   try {
-    content = readProviderContent(payloadBody)
+    await hook(arg)
   } catch {
-    return invalidProviderResponse()
+    // Telemetry and retry hooks must not fail the resolver response.
   }
+}
 
-  let resolution: unknown
-  try {
-    resolution = JSON.parse(normalizeJsonText(content, 'The model provider'))
-  } catch {
-    return invalidResolution()
+function readUsage(payload: unknown) {
+  if (!isRecord(payload) || !isRecord(payload.usage)) return undefined
+  const raw = payload.usage
+  return {
+    ...(typeof raw.prompt_tokens === 'number' ? { promptTokens: raw.prompt_tokens } : {}),
+    ...(typeof raw.completion_tokens === 'number'
+      ? { completionTokens: raw.completion_tokens }
+      : {}),
+    ...(typeof raw.total_tokens === 'number' ? { totalTokens: raw.total_tokens } : {}),
+    raw
   }
-
-  if (wrapped) {
-    const action = isRecord(resolution) ? resolution.action : undefined
-    if (!isValidResolution(action, payload, true)) return invalidResolution()
-    if (validateJsonValue(resolution, responseSchema).length > 0) return invalidResolution()
-    if (signal.aborted) return cancelled()
-    return resolutionResponse(action as ToolResolution)
-  }
-
-  if (!isValidResolution(resolution, payload, singleStep)) return invalidResolution()
-  if (signal.aborted) return cancelled()
-  return resolutionResponse(resolution as ToolResolution)
 }
 
 function isValidResolution(
@@ -223,6 +379,10 @@ function providerFailed(status?: number): Response {
   )
 }
 
+function providerTimedOut(): Response {
+  return errorResponse('The model provider request timed out.', 504)
+}
+
 function invalidProviderResponse(): Response {
   return errorResponse('The model provider returned an invalid response.', 502)
 }
@@ -255,11 +415,86 @@ function responseHeaders(): Headers {
   })
 }
 
-function normalizeOptions(options: ResolverHandlerOptions): ResolverConfig {
-  if (!providers.includes(options.provider))
+function validateProviderTuning(settings: Partial<ResolverProviderSettings>): void {
+  if (settings.responseFormat !== undefined && !responseFormats.includes(settings.responseFormat))
+    throw new Error('responseFormat must be json_object, json_schema, or text.')
+  if (
+    settings.responseFormatFallback !== undefined &&
+    !responseFormats.includes(settings.responseFormatFallback)
+  )
+    throw new Error('responseFormatFallback must be json_object, json_schema, or text.')
+  if (
+    settings.maxTokens !== undefined &&
+    (!Number.isSafeInteger(settings.maxTokens) ||
+      settings.maxTokens < 1 ||
+      settings.maxTokens > 65536)
+  )
+    throw new Error('maxTokens must be an integer between 1 and 65536.')
+  if (
+    settings.maxCompletionTokens !== undefined &&
+    (!Number.isSafeInteger(settings.maxCompletionTokens) ||
+      settings.maxCompletionTokens < 1 ||
+      settings.maxCompletionTokens > 131072)
+  )
+    throw new Error('maxCompletionTokens must be an integer between 1 and 131072.')
+  if (
+    settings.temperature !== undefined &&
+    (!Number.isFinite(settings.temperature) || settings.temperature < 0 || settings.temperature > 2)
+  )
+    throw new Error('temperature must be between 0 and 2.')
+  if (
+    settings.reasoningEffort !== undefined &&
+    !reasoningEfforts.includes(settings.reasoningEffort)
+  )
+    throw new Error('reasoningEffort must be none, low, medium, or high.')
+  if (
+    settings.timeoutMs !== undefined &&
+    (!Number.isSafeInteger(settings.timeoutMs) || settings.timeoutMs < 1)
+  )
+    throw new Error('timeoutMs must be a positive safe integer.')
+  if (settings.extraHeaders !== undefined) {
+    if (!isRecord(settings.extraHeaders)) throw new Error('extraHeaders must be an object.')
+    for (const value of Object.values(settings.extraHeaders)) {
+      if (typeof value !== 'string') throw new Error('extraHeaders values must be strings.')
+    }
+  }
+}
+
+function normalizeProviderSettings(settings: ResolverProviderSettings): NormalizedProviderConfig {
+  if (!settings.provider || !providers.includes(settings.provider))
     throw new Error('provider must be openai, openrouter, or openai-compatible.')
-  if (typeof options.apiKey !== 'string' || !options.apiKey.trim())
+  if (typeof settings.apiKey !== 'string' || !settings.apiKey.trim())
     throw new Error('apiKey must be a nonempty string.')
+  if (
+    settings.model !== undefined &&
+    (typeof settings.model !== 'string' || !settings.model.trim())
+  )
+    throw new Error('model must be a nonempty string.')
+  validateProviderTuning(settings)
+  const model = settings.model?.trim()
+  return {
+    provider: settings.provider,
+    upstreamUrl: createUpstreamUrl(settings.baseUrl),
+    apiKey: settings.apiKey,
+    ...(model !== undefined ? { model } : {}),
+    ...(settings.responseFormat !== undefined ? { responseFormat: settings.responseFormat } : {}),
+    ...(settings.responseFormatFallback !== undefined
+      ? { responseFormatFallback: settings.responseFormatFallback }
+      : {}),
+    ...(settings.maxTokens !== undefined ? { maxTokens: settings.maxTokens } : {}),
+    ...(settings.maxCompletionTokens !== undefined
+      ? { maxCompletionTokens: settings.maxCompletionTokens }
+      : {}),
+    ...(settings.temperature !== undefined ? { temperature: settings.temperature } : {}),
+    ...(settings.reasoningEffort !== undefined
+      ? { reasoningEffort: settings.reasoningEffort }
+      : {}),
+    ...(settings.extraHeaders ? { extraHeaders: { ...settings.extraHeaders } } : {}),
+    ...(settings.timeoutMs !== undefined ? { timeoutMs: settings.timeoutMs } : {})
+  }
+}
+
+function normalizeOptions(options: ResolverHandlerOptions): ResolverConfig {
   if (!Array.isArray(options.allowedModels) || options.allowedModels.length === 0)
     throw new Error('allowedModels must contain at least one model.')
   for (const model of options.allowedModels) {
@@ -267,27 +502,32 @@ function normalizeOptions(options: ResolverHandlerOptions): ResolverConfig {
       throw new Error('allowedModels must contain nonempty strings.')
   }
   if (typeof options.authorize !== 'function') throw new Error('authorize must be a function.')
-  if (options.responseFormat !== undefined && !responseFormats.includes(options.responseFormat))
-    throw new Error('responseFormat must be json_object, json_schema, or text.')
-  if (
-    options.maxTokens !== undefined &&
-    (!Number.isSafeInteger(options.maxTokens) || options.maxTokens < 1 || options.maxTokens > 65536)
-  )
-    throw new Error('maxTokens must be an integer between 1 and 65536.')
-  if (
-    options.temperature !== undefined &&
-    (!Number.isFinite(options.temperature) || options.temperature < 0 || options.temperature > 2)
-  )
-    throw new Error('temperature must be between 0 and 2.')
-  if (options.reasoningEffort !== undefined && !reasoningEfforts.includes(options.reasoningEffort))
-    throw new Error('reasoningEffort must be none, low, medium, or high.')
+  if (options.resolveProvider !== undefined && typeof options.resolveProvider !== 'function')
+    throw new Error('resolveProvider must be a function.')
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1)
     throw new Error('maxBodyBytes must be a positive safe integer.')
+  validateProviderTuning(options)
+
+  const staticProvider = options.resolveProvider
+    ? undefined
+    : normalizeProviderSettings({
+        provider: options.provider as ServerResolverProvider,
+        baseUrl: options.baseUrl as string,
+        apiKey: options.apiKey as string,
+        responseFormat: options.responseFormat,
+        responseFormatFallback: options.responseFormatFallback,
+        maxTokens: options.maxTokens,
+        maxCompletionTokens: options.maxCompletionTokens,
+        temperature: options.temperature,
+        reasoningEffort: options.reasoningEffort,
+        extraHeaders: options.extraHeaders,
+        timeoutMs: options.timeoutMs
+      })
 
   return {
     ...options,
-    upstreamUrl: createUpstreamUrl(options.baseUrl),
+    ...(staticProvider ? { staticProvider } : {}),
     models: new Set(options.allowedModels),
     maxBodyBytes
   }

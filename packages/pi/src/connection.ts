@@ -9,7 +9,7 @@ import { createRegistryToolHost } from './tool-host'
 
 /** Creates a persistent Pi controller for a session and resolver. Requires a secure browser context, IndexedDB, and Web Locks. */
 export async function createPiHarness(options: PiHarnessOptions): Promise<PiController> {
-  if (typeof window === 'undefined' || !window.isSecureContext)
+  if (typeof window === 'undefined' || (options.storage !== 'memory' && !window.isSecureContext))
     throw new PiFailure('unsupported', 'Pi needs a secure browser context.')
 
   const initial: Extract<ConnectionState, { kind: 'opening' }> = {
@@ -19,6 +19,7 @@ export async function createPiHarness(options: PiHarnessOptions): Promise<PiCont
       resolver: options.resolver,
       host: options.host ?? createRegistryToolHost(options.context),
       codeMode: options.codeMode,
+      ...(options.storage !== undefined ? { storage: options.storage } : {}),
       limits: options.limits
     })
   }
@@ -125,6 +126,17 @@ export async function createPiHarness(options: PiHarnessOptions): Promise<PiCont
         if (state.kind !== 'active')
           throw new PiFailure('conversation_busy', 'Stop the current turn before clearing chat.')
         return state.runtime.clear()
+      },
+      setResolver(resolver) {
+        const state = lifecycle.state
+        if (state.kind === 'closing' || state.kind === 'closed')
+          throw new PiFailure('conversation_busy', 'This conversation has closed.')
+        if (state.kind !== 'active')
+          throw new PiFailure(
+            'conversation_busy',
+            'Wait for the conversation to finish resuming before switching resolvers.'
+          )
+        state.runtime.setResolver?.(resolver)
       },
       stop,
       destroy

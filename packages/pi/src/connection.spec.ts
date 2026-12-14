@@ -25,6 +25,7 @@ beforeEach(function setup() {
     }),
     clear: vi.fn(async function clear() {}),
     refresh: vi.fn(async function refresh() {}),
+    setResolver: vi.fn(),
     stop: vi.fn(async function stop() {}),
     destroy: vi.fn(async function destroy() {})
   }
@@ -254,3 +255,14 @@ it.each(['send', 'refresh', 'clear'] as const)(
     expect(runtime[action]).toHaveBeenCalledOnce()
   }
 )
+
+it('forwards memory storage without requiring secure context and delegates setResolver', async function memoryAndSwitch() {
+  vi.stubGlobal('isSecureContext', false)
+  harness = await createPiHarness({ ...options(), storage: 'memory' })
+  expect(createPiRuntime).toHaveBeenCalledWith(expect.objectContaining({ storage: 'memory' }))
+  const nextResolver = { ...options().resolver, name: 'Switched' }
+  harness.setResolver?.(nextResolver)
+  expect(runtime.setResolver).toHaveBeenCalledWith(nextResolver)
+  await harness.destroy()
+  expect(() => harness!.setResolver?.(nextResolver)).toThrow(/closed/i)
+})

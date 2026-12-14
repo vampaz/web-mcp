@@ -138,7 +138,13 @@ export async function runNativeWebMCPAgent(
             error: 'The native tool changed during inference.'
           }
         try {
-          return JSON.parse(await api.executeTool(tool, input))
+          const raw: unknown = await api.executeTool(tool, input)
+          if (typeof raw !== 'string') return raw
+          try {
+            return JSON.parse(raw)
+          } catch {
+            return raw
+          }
         } catch (error) {
           return {
             isError: true,

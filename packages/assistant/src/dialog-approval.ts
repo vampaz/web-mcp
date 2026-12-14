@@ -8,7 +8,12 @@ import type { DialogApproval } from './interfaces/assistant'
  */
 export function createDialogApproval(dialog: HTMLDialogElement): DialogApproval {
   const description = dialog.querySelector<HTMLElement>('[data-approval-text]')
-  if (!description) throw new Error('The approval dialog needs [data-approval-text].')
+  const reasonEl = dialog.querySelector<HTMLElement>('[data-approval-reason]')
+  const toolEl = dialog.querySelector<HTMLElement>('[data-approval-tool]')
+  const inputEl = dialog.querySelector<HTMLElement>('[data-approval-input]')
+  if (!description && !reasonEl && !toolEl && !inputEl) {
+    throw new Error('The approval dialog needs [data-approval-text].')
+  }
   let pending: ((approved: boolean) => void) | undefined
 
   function cancel() {
@@ -30,7 +35,11 @@ export function createDialogApproval(dialog: HTMLDialogElement): DialogApproval 
         if (!dialog.open) finish(dialog.returnValue === 'approve')
       }
       pending = finish
-      description!.textContent = `${reason}\n${tool.name}\n${summarize(input)}`
+      const inputSummary = summarize(input)
+      if (description) description.textContent = `${reason}\n${tool.name}\n${inputSummary}`
+      if (reasonEl) reasonEl.textContent = reason
+      if (toolEl) toolEl.textContent = tool.name
+      if (inputEl) inputEl.textContent = inputSummary
       dialog.returnValue = ''
       dialog.addEventListener('close', close)
       dialog.addEventListener('cancel', cancel, { once: true })

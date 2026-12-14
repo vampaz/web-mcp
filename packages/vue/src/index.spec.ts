@@ -10,7 +10,7 @@ import {
   type WebMCPTool
 } from '@vampaz/webmcp-kit'
 
-import { useWebMCPTool, useWebMCPTools } from './index'
+import { useWebMCPTool, useWebMCPTools, useWebMCPToolsList } from './index'
 import { renderToString } from 'vue/server-renderer'
 import { mountWithDeps } from './test-utils/mount-with-deps'
 
@@ -398,5 +398,139 @@ describe('useWebMCPTools', () => {
     expect(listTools()).toEqual([existing])
     wrapper.unmount()
     expect(listTools()).toEqual([existing])
+  })
+})
+
+describe('useWebMCPToolsList', () => {
+  beforeEach(() => {
+    clearToolsForTest()
+  })
+
+  afterEach(() => {
+    clearToolsForTest()
+  })
+
+  it('tracks registered and unregistered tools reactively', async () => {
+    let toolsList!: ReturnType<typeof useWebMCPToolsList>
+    const component = defineComponent({
+      setup() {
+        toolsList = useWebMCPToolsList()
+        return function render() {
+          return null
+        }
+      }
+    })
+
+    const wrapper = mountWithDeps(component)
+    expect(toolsList.value).toEqual([])
+
+    const registration = registerTool(
+      defineTool({
+        name: 'read_item',
+        description: 'Read an item from the list.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        execute() {
+          return {}
+        }
+      })
+    )
+    await nextTick()
+    expect(toolsList.value.map((r) => r.tool.name)).toEqual(['read_item'])
+
+    registration.unregister()
+    await nextTick()
+    expect(toolsList.value).toEqual([])
+
+    wrapper.unmount()
+  })
+
+  it('avoids deep-walking static tool schemas on mount', () => {
+    let getterReads = 0
+    function makeTool(name: string) {
+      const tool = defineTool({
+        name,
+        description: 'Read static tool state.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            get nested() {
+              getterReads += 1
+              return { type: 'string', description: 'Nested field' }
+            }
+          },
+          additionalProperties: false
+        },
+        execute() {
+          return {}
+        }
+      })
+      Object.defineProperty(tool, 'examples', {
+        enumerable: true,
+        get() {
+          getterReads += 1
+          return undefined
+        }
+      })
+      return tool
+    }
+
+    getterReads = 0
+    const direct = registerTool(makeTool('read_direct'))
+    const directReads = getterReads
+    direct.unregister()
+
+    getterReads = 0
+    const staticTool = makeTool('read_static')
+    const component = defineComponent({
+      setup() {
+        useWebMCPTool(staticTool)
+        return function render() {
+          return null
+        }
+      }
+    })
+    const wrapper = mountWithDeps(component)
+    expect(getterReads).toBe(directReads)
+    wrapper.unmount()
+  })
+
+  it('tracks reactive nested tool properties', async () => {
+    const schema = reactive({
+      type: 'object',
+      properties: { title: { type: 'string' } },
+      required: [] as string[],
+      additionalProperties: false
+    })
+    const tool = defineTool({
+      name: 'save_nested',
+      description: 'Save with a reactive nested schema.',
+      inputSchema: schema,
+      execute(input) {
+        return input
+      }
+    })
+
+    const component = defineComponent({
+      setup() {
+        useWebMCPTool(tool)
+        return function render() {
+          return null
+        }
+      }
+    })
+
+    const wrapper = mountWithDeps(component)
+    await expect(invokeTool({ toolName: 'save_nested', input: {} })).resolves.toMatchObject({
+      status: 'success'
+    })
+
+    schema.required.push('title')
+    await nextTick()
+    await expect(invokeTool({ toolName: 'save_nested', input: {} })).resolves.toMatchObject({
+      status: 'error',
+      code: 'invalid_input'
+    })
+
+    wrapper.unmount()
   })
 })

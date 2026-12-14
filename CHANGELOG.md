@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.12.0 — 2026-12-14
+
+### Core
+
+- **Guard-first confirmation & abort accuracy:** `invokeTool()` now runs `guard()` before `confirmation` (failing fast on business-rule violations without prompting) and re-runs `guard()` after approval settles; `tool.execute()` aborts via `context.signal` now resolve as `cancelled` instead of `execution_failed`.
+- **Stage observability & trace store:** Lifecycle events and `ToolInvocationResult` now expose per-stage status (`schema`, `guard`, `confirmation`, `execute`, `outputSchema`), `invocationId`, `parentInvocationId`, `source`, `durationMs`, `inputBytes`, and `outputBytes`; added headless `createToolTraceStore()` and discriminated-union `WebMCPKitEvent` typing.
+- **Spec & authoring helpers:** Added `consequentialHint` (enforced as requiring confirmation in core and Pi) and `debugging` annotations, `exposedTo` cross-origin registration, W3C/Lighthouse budget & annotation rules in `lintTool()`, `annotations` + `handleDeclarativeFormSubmit()` in `forms.ts`, prompt-cache-friendly `createResolverPrompt()` ordering, `paginateItems()` / `validateRevision()`, and `diagnoseResolverContext()`.
+
+### Pi, Chat, Assistant, Devtools, Vue, Server & Testing
+
+- **Pi:** Added `PiController.setResolver()` for in-place model/provider switches without tearing down storage, standalone `runPiReadProgram()` with program-level diagnostics and parent-child trace grouping, ephemeral `storage: 'memory'`, and `<untrusted_content>` spotlighting across outputs and untrusted errors.
+- **Chat & Assistant:** Made `controller` optional on `<webmcp-chat>`, added a `notice` banner slot/property, added `webmcp-chat-model-picker-toggle` / `onModelPickerOpen` and `loading` / `emptyLabel` / `showGroupWhenEmpty` provider states, and added `setResolver()`, `configureChat()`, `markdown`, and structured approval slots to `mountAssistant()`.
+- **Devtools, Vue, Server & Testing:** Added stage chips, byte metrics, `theme`, and CSS `part` attributes to devtools; added `useWebMCPToolsList()` and non-getter nested-reactive watching in Vue; added dynamic `resolveProvider`, lifecycle hooks, `timeoutMs`, and `maxCompletionTokens` in `/server`; added `runWebMCPScenario()` and resilient native result parsing in `/testing`.
+
 ## 0.11.0 — 2026-12-01
 
 ### Pi

@@ -159,9 +159,9 @@ function parseTool(value: unknown): ResolverEndpointTool {
 
 function parseAnnotations(value: unknown): ToolAnnotations {
   if (!isRecord(value)) throw invalid()
-  if (value.readOnlyHint !== undefined && typeof value.readOnlyHint !== 'boolean') throw invalid()
-  if (value.untrustedContentHint !== undefined && typeof value.untrustedContentHint !== 'boolean')
-    throw invalid()
+  for (const key of ['readOnlyHint', 'untrustedContentHint', 'consequentialHint', 'debugging']) {
+    if (value[key] !== undefined && typeof value[key] !== 'boolean') throw invalid()
+  }
   return value as ToolAnnotations
 }
 

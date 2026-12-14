@@ -10,6 +10,7 @@ import { transitionHostedSession } from './hosted-session-state'
 import type {
   ResolverContext,
   ResolverModelLimits,
+  ResolverProviderKind,
   ResolverRunOptions,
   ToolResolution,
   ToolResolver,
@@ -28,9 +29,12 @@ export interface HostedOpenAIResolverOptions {
   accessKey?: string
   baseUrl?: string
   browserChallengeSiteKey?: string
+  detail?: string
   endpoint?: string
   model: string
   modelLimits?: ResolverModelLimits
+  name?: string
+  provider?: ResolverProviderKind
   sessionEndpoint?: string
 }
 
@@ -83,15 +87,18 @@ let turnstileScriptPromise: Promise<void> | undefined
 export function createHostedOpenAIResolver(rawOptions: HostedOpenAIResolverOptions): ToolResolver {
   if (rawOptions.modelLimits) validateModelLimits(rawOptions.modelLimits)
   const options = resolveHostedOpenAIResolverOptions(rawOptions)
+  const resolverName = options.name ?? 'Hosted OpenAI'
+  const provider = options.provider ?? 'openai'
   if (!options.accessKey) {
     return {
       available: false,
       detail:
-        'Hosted OpenAI needs a WebMCP publishable key. Other local and app-owned resolvers remain available.',
-      name: 'Hosted OpenAI',
+        options.detail ??
+        `${resolverName} needs a WebMCP publishable key. Other local and app-owned resolvers remain available.`,
+      name: resolverName,
       status: 'needs-key',
       async resolve() {
-        throw new Error('Hosted OpenAI needs a WebMCP publishable key.')
+        throw new Error(`${resolverName} needs a WebMCP publishable key.`)
       }
     }
   }
@@ -163,8 +170,8 @@ export function createHostedOpenAIResolver(rawOptions: HostedOpenAIResolverOptio
         : knownOpenAIModelLimits(options.model)
     },
     available: true,
-    detail: 'Hosted OpenAI will resolve through the WebMCP paid endpoint.',
-    name: 'Hosted OpenAI',
+    detail: options.detail ?? 'Hosted OpenAI will resolve through the WebMCP paid endpoint.',
+    name: resolverName,
     status: 'ready',
     async resolve(
       message: string,
@@ -178,7 +185,7 @@ export function createHostedOpenAIResolver(rawOptions: HostedOpenAIResolverOptio
           context,
           message,
           model: options.model,
-          provider: 'openai',
+          provider,
           responseSchema: createToolResolutionSchema(
             tools,
             runOptions?.singleStep,
@@ -206,7 +213,7 @@ export function createHostedOpenAIResolver(rawOptions: HostedOpenAIResolverOptio
       }
 
       if (!response.ok) {
-        throw await createResponseError('Hosted OpenAI', response)
+        throw await createResponseError(resolverName, response)
       }
 
       const resolution = (await response.json()) as ToolResolution
@@ -221,11 +228,14 @@ export interface HostedOpenAIResolverOptionConfig {
   accessKey?: string
   baseUrl?: string
   browserChallengeSiteKey?: string
+  detail?: string
   endpoint?: string
   id?: string
   label?: string
   model?: string
   modelOptions?: WebMCPCommandInputResolverModelOption[]
+  name?: string
+  provider?: ResolverProviderKind
   sessionEndpoint?: string
 }
 
@@ -248,8 +258,11 @@ export function createHostedOpenAIResolverOption(
         accessKey: config.accessKey,
         baseUrl: config.baseUrl,
         browserChallengeSiteKey: config.browserChallengeSiteKey,
+        ...(config.detail !== undefined ? { detail: config.detail } : {}),
         endpoint: config.endpoint,
         model,
+        ...(config.name !== undefined ? { name: config.name } : {}),
+        ...(config.provider !== undefined ? { provider: config.provider } : {}),
         sessionEndpoint: config.sessionEndpoint
       })
     }

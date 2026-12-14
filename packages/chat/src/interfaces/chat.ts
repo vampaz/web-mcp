@@ -92,7 +92,7 @@ export interface WebMCPChatLabels {
 }
 
 export interface WebMCPChatOptions {
-  controller: PiController
+  controller?: PiController
   mode?: 'inline' | 'popup'
   /** Popup launcher side in the inline direction; defaults to `end`. */
   placement?: 'end' | 'start'
@@ -102,6 +102,8 @@ export interface WebMCPChatOptions {
   assistantLabel?: string
   placeholder?: string
   emptyState?: string
+  /** Optional status or progress banner displayed inside the chat panel (e.g. model download progress). */
+  notice?: string
   suggestedPrompts?: readonly string[]
   /** Defaults to `draft`; `send` submits a suggestion as soon as it is clicked. */
   suggestionAction?: 'draft' | 'send'
@@ -130,7 +132,9 @@ export interface WebMCPChatOptions {
 export interface WebMCPChatElement extends HTMLElement {
   configure(options: WebMCPChatOptions): void
   get controller(): PiController | undefined
-  set controller(controller: PiController)
+  set controller(controller: PiController | undefined)
+  get notice(): string | undefined
+  set notice(notice: string | undefined)
   open(): void
   close(): void
   toggle(): void

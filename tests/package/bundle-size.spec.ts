@@ -24,42 +24,45 @@ import { artifact, run, verifyArtifact } from './fixtures'
 // root 28,171; mcp-bridge 29,117; react 28,876; svelte 28,816; vue 28,942; zod 28,508;
 // pi 32,181 eager / 152,531 total. New ceilings add 10%, rounded up to 100.
 const budgets: Record<string, { eager: number; total: number }> = {
-  '.': { eager: 31_000, total: 31_000 },
+  // Phase 1A/1B core trace-store, pagination, diagnostics, invocation stages, and scenario additions:
+  // reviewed graphs: root 32,164; devtools 40,704; mcp-bridge 33,110; page-bridge 14,160;
+  // react 32,868; svelte 32,809; testing 38,525; testing/playwright 34,479; vue 33,107; zod 32,501;
+  // pi 36,986 eager; assistant 62,983 eager; server 11,570; command-input 33,744.
+  '.': { eager: 35_400, total: 35_400 },
   // 0.9.x chat approval card, unread/persistence state, tool labels and Markdown styles:
   // reviewed graph 23,536 bytes (20,093 at 0.9.0). New ceiling adds 10%, rounded up to 100.
   './chat': { eager: 25_900, total: 25_900 },
   // Dependency-free Markdown entry: reviewed graph 1,154 bytes after the linear inline parser.
   './chat/markdown': { eager: 1_300, total: 1_300 },
-  // Pi code mode: 57,729 eager / 220,333 total. Only the total ceiling needs to rise.
-  './assistant': { eager: 60_900, total: 242_400 },
+  // Pi code mode: 57,729 eager / 220,333 total. Only the eager ceiling needs to rise (62,983).
+  './assistant': { eager: 69_300, total: 242_400 },
   // New /server entry shares the pure resolver prompt, schema validation, and abort chunks.
-  // Review hardening raises the measured graph to 10,080 bytes; the existing 10,700 ceiling fits.
-  './server': { eager: 10_700, total: 10_700 },
-  './command-input': { eager: 32_900, total: 32_900 },
+  // Phase 1A prompt/schema updates raise the measured graph to 11,570 bytes; 10% policy applies.
+  './server': { eager: 12_800, total: 12_800 },
+  './command-input': { eager: 37_200, total: 37_200 },
   // Phase 1–2 shared core invocation, validation and security growth raises the reviewed
-  // devtools graph to 34,690; 10% policy applies.
-  './devtools': { eager: 38_200, total: 38_200 },
+  // devtools graph to 40,704; 10% policy applies.
+  './devtools': { eager: 44_800, total: 44_800 },
   './hosted': { eager: 10_600, total: 10_600 },
   // 0.9.0 page bridge shares the registry and invocation pipeline: 11,264 bytes.
-  // Phase 1–2 shared core invocation/security growth raises the reviewed graph to 12,479;
+  // Phase 1–2 shared core invocation/security growth raises the reviewed graph to 14,160;
   // 10% policy applies. The page bridge has no chat dependency.
-  './page-bridge': { eager: 13_800, total: 13_800 },
-  './mcp-bridge': { eager: 32_100, total: 32_100 },
-  // Pi code mode: 32,626 eager / 195,230 total, including the 40,500-byte lazy runner.
-  './pi': { eager: 35_900, total: 214_800 },
-  './react': { eager: 31_800, total: 31_800 },
-  './svelte': { eager: 31_700, total: 31_700 },
+  './page-bridge': { eager: 15_600, total: 15_600 },
+  './mcp-bridge': { eager: 36_500, total: 36_500 },
+  // Pi code mode: 36,986 eager / 202,114 total; total ceiling (214,800) still fits.
+  './pi': { eager: 40_700, total: 214_800 },
+  './react': { eager: 36_200, total: 36_200 },
+  './svelte': { eager: 36_100, total: 36_100 },
   // 0.8.0 shares the native runner through the Playwright helper entry: 27,418 bytes.
-  // Phase 1–2 shared core invocation/validation growth raises the reviewed graph to 31,074;
+  // Phase 1A/1B testing scenario & core growth raises the reviewed graph to 38,525;
   // 10% policy applies.
-  './testing': { eager: 34_200, total: 34_200 },
+  './testing': { eager: 42_400, total: 42_400 },
   // 0.8.0 native journey runner adds shared resolution/schema validation: 25,596 bytes.
-  // Phase 1–2 shared core invocation/validation growth raises the reviewed graph to 29,357;
-  // 10% policy applies.
+  // Phase 1A/1B core growth raises the reviewed graph to 34,479; 10% policy applies.
   // This Node-side testing entry has no effect on application entry budgets.
-  './testing/playwright': { eager: 32_300, total: 32_300 },
-  './vue': { eager: 31_900, total: 31_900 },
-  './zod': { eager: 31_400, total: 31_400 }
+  './testing/playwright': { eager: 38_000, total: 38_000 },
+  './vue': { eager: 36_500, total: 36_500 },
+  './zod': { eager: 35_800, total: 35_800 }
 }
 
 it('keeps the CDN bundle within its gzip budget', async function cdnBundleSize() {

@@ -3,6 +3,7 @@ import type { Conversation, ConversationView, Cursor } from '@earendil-works/pi-
 import { CompactionEntry } from '@earendil-works/pi-durable'
 import type { ToolInvocationResult } from '@vampaz/webmcp-kit'
 import type { PiMessage } from './interfaces/controller'
+import type { PiReadProgramSummary } from './interfaces/host'
 import { piRefreshCatalogToolName } from './resolver-adapter'
 
 export function lastTurnState(
@@ -97,9 +98,15 @@ function toolOutcome(
   text: string,
   isError: boolean,
   invoked: boolean
-): Pick<PiMessage, 'text' | 'status' | 'output' | 'failed' | 'code'> {
+): Pick<
+  PiMessage,
+  'text' | 'status' | 'output' | 'failed' | 'code' | 'untrusted' | 'programSummary'
+> {
   try {
-    const result = JSON.parse(text) as Partial<ToolInvocationResult>
+    const result = JSON.parse(text) as Partial<ToolInvocationResult> & {
+      untrusted?: unknown
+      programSummary?: unknown
+    }
     if (result && typeof result === 'object' && typeof result.status === 'string') {
       const success = result.status === 'success'
       return {
@@ -108,6 +115,10 @@ function toolOutcome(
           : (result.error ?? 'The action did not succeed.'),
         status: result.status,
         ...(result.code !== undefined ? { code: result.code } : {}),
+        ...(result.untrusted === true ? { untrusted: true } : {}),
+        ...(result.programSummary && typeof result.programSummary === 'object'
+          ? { programSummary: result.programSummary as PiReadProgramSummary }
+          : {}),
         ...(success && result.output !== undefined ? { output: result.output } : {}),
         ...(!success && result.details !== undefined
           ? {

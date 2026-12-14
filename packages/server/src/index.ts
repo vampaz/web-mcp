@@ -6,6 +6,11 @@ export type {
   ResolverHandler,
   ResolverHandlerOptions,
   ResolverHandlerResult,
+  ResolverProviderSettings,
+  ResolverReasoningEffort,
   ResolverResponseError,
+  ResolverResponseFormat,
+  ResolverRetryInfo,
+  ResolverUsageInfo,
   ServerResolverProvider
 } from './interfaces/handler'

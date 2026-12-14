@@ -39,7 +39,10 @@ export class ChatModelPicker {
   private signature = ''
   private readonly id: string
 
-  constructor(private readonly panel: HTMLElement) {
+  constructor(
+    private readonly panel: HTMLElement,
+    private readonly onToggle?: (open: boolean) => void
+  ) {
     this.id = `${panel.id}-models`
     this.button.type = 'button'
     this.button.className = 'model-button'
@@ -126,9 +129,16 @@ export class ChatModelPicker {
   }
 
   open() {
-    if (!this.options || this.options.disabled) return
+    if (!this.options || this.options.disabled || this.isOpen) return
     this.popover.hidden = false
     this.button.setAttribute('aria-expanded', 'true')
+    try {
+      this.options.onModelPickerOpen?.()
+    } catch (error) {
+      this.close(false)
+      throw error
+    }
+    if (!this.isOpen || !this.popover.isConnected) return
     this.search.value = ''
     this.filter()
     this.fit()
@@ -138,6 +148,7 @@ export class ChatModelPicker {
     this.setActive(selected >= 0 ? selected : (this.visible()[0] ?? -1))
     ;(this.searchRow.hidden ? this.listbox : this.search).focus({ preventScroll: true })
     this.panel.ownerDocument.addEventListener('pointerdown', this.outside, true)
+    this.onToggle?.(true)
   }
 
   close(focusButton: boolean) {
@@ -146,6 +157,7 @@ export class ChatModelPicker {
     this.button.setAttribute('aria-expanded', 'false')
     this.panel.ownerDocument.removeEventListener('pointerdown', this.outside, true)
     if (focusButton) this.button.focus({ preventScroll: true })
+    this.onToggle?.(false)
   }
 
   /** Handles Escape before the chat's other Escape behaviors. */
@@ -188,10 +200,27 @@ export class ChatModelPicker {
         description.textContent = provider.description
         heading.append(description)
       }
-      // A provider without models is one option named after it; keep its heading for screen readers only.
-      if (!provider.models.length) heading.classList.add('visually-hidden')
+      const renderEmptyGroup =
+        !provider.models.length && Boolean(provider.loading || provider.showGroupWhenEmpty)
+      // A provider without models is one option named after it unless loading/empty-group display is requested.
+      if (!provider.models.length && !renderEmptyGroup) heading.classList.add('visually-hidden')
       group.setAttribute('aria-labelledby', heading.id)
       group.append(heading)
+      if (renderEmptyGroup) {
+        group.dataset.emptyGroup = ''
+        if (provider.loading) group.setAttribute('aria-busy', 'true')
+        const empty = document.createElement('p')
+        empty.className = 'model-group-empty'
+        if (provider.loading) {
+          empty.setAttribute('role', 'status')
+          empty.dataset.loading = ''
+        }
+        empty.textContent =
+          provider.emptyLabel ?? (provider.loading ? 'Loading models…' : this.labels.noModelsMatch)
+        group.append(empty)
+        groups.push(group)
+        continue
+      }
       const entries = provider.models.length
         ? provider.models.map((model) => ({
             label: model.label,
@@ -265,10 +294,16 @@ export class ChatModelPicker {
     const query = this.search.value.trim().toLocaleLowerCase()
     for (const item of this.items)
       item.element.hidden = Boolean(query) && !item.text.includes(query)
-    for (const group of this.listbox.children)
-      (group as HTMLElement).hidden = !group.querySelector('[role=option]:not([hidden])')
+    let hasVisibleEmptyGroup = false
+    for (const group of this.listbox.children) {
+      const element = group as HTMLElement
+      const isEmptyGroup = element.hasAttribute('data-empty-group')
+      const hasMatchingOption = Boolean(element.querySelector('[role=option]:not([hidden])'))
+      element.hidden = isEmptyGroup ? Boolean(query) : !hasMatchingOption
+      if (!element.hidden && isEmptyGroup) hasVisibleEmptyGroup = true
+    }
     const visible = this.visible()
-    this.empty.hidden = visible.length > 0
+    this.empty.hidden = visible.length > 0 || (!query && hasVisibleEmptyGroup)
     if (!visible.includes(this.active)) this.setActive(visible[0] ?? -1)
   }
 

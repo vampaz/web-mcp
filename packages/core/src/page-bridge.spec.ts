@@ -512,7 +512,7 @@ describe('installPageBridge', () => {
     ).toEqual(
       expect.arrayContaining([
         'An invocation with this request ID is already in progress.',
-        'cancelled'
+        'Tool invocation was cancelled.'
       ])
     )
     expect(aborted).toBe(true)

@@ -21,6 +21,16 @@ export {
   type ScriptedResolverStep
 } from './scripted-resolver'
 export {
+  runWebMCPScenario,
+  type WebMCPScenario,
+  type WebMCPScenarioApprovalRecord,
+  type WebMCPScenarioExpectedApproval,
+  type WebMCPScenarioExpectedCall,
+  type WebMCPScenarioRecordedCall,
+  type WebMCPScenarioResult,
+  type WebMCPScenarioRunState
+} from './scenario'
+export {
   getWebMCPRegistrySnapshot,
   invokeWebMCPTool,
   listWebMCPTools,

@@ -47,10 +47,8 @@ export function createRegistryToolHost(
     },
     async invoke(call, signal, progress) {
       const current = await discover(signal)
-      if (
-        current.revision !== call.revision ||
-        !current.tools.some((tool) => tool.name === call.name)
-      )
+      const registered = current.tools.find((tool) => tool.name === call.name)
+      if (current.revision !== call.revision || !registered)
         throw new PiFailure('stale_document', 'The tool catalog changed. Send a new request.')
       const id = `pi_${crypto.randomUUID()}`
       // Approval events carry the invocation ID, so the activity shows when the app asks the user.
@@ -60,20 +58,25 @@ export function createRegistryToolHost(
         if (event.type === 'confirmation-requested') progress?.('approval')
         else if (event.type === 'confirmation-settled') progress?.('running')
       })
+      const requireConfirmation = call.requireApproval
+        ? call.approvalReason === undefined
+          ? { reason: 'This action follows content from an untrusted source.' }
+          : registered.annotations?.consequentialHint === true &&
+              call.approvalReason === 'This action makes a significant change.'
+            ? undefined
+            : { reason: call.approvalReason }
+        : undefined
       try {
         return await invokeTool({
           id,
+          ...(call.parentInvocationId !== undefined
+            ? { parentInvocationId: call.parentInvocationId }
+            : {}),
           toolName: call.name,
           input: call.input,
           source: 'pi',
           signal,
-          ...(call.requireApproval
-            ? {
-                requireConfirmation: {
-                  reason: 'This action follows content from an untrusted source.'
-                }
-              }
-            : {})
+          ...(requireConfirmation ? { requireConfirmation } : {})
         })
       } finally {
         unsubscribe()

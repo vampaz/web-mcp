@@ -3,7 +3,8 @@ import type { PiController, PiLimits, PiSession } from '@vampaz/webmcp-kit/pi'
 import type { WebMCPChatElement, WebMCPChatOptions } from '@vampaz/webmcp-kit/chat'
 
 export interface MountAssistantOptions {
-  container: HTMLElement
+  container?: HTMLElement
+  element?: WebMCPChatElement
   session: PiSession
   resolver: ToolResolver
   context?: () => ResolverContext | Promise<ResolverContext>
@@ -11,6 +12,8 @@ export interface MountAssistantOptions {
   codeMode?: boolean
   limits?: PiLimits
   onCancel?: () => void
+  /** Render assistant replies as safe Markdown using `@vampaz/webmcp-kit/chat/markdown`. */
+  markdown?: boolean
   /** Chat options except the controller, which the assistant creates. */
   chat?: Omit<WebMCPChatOptions, 'controller'>
 }
@@ -23,6 +26,10 @@ export interface MountedAssistant {
    * any late controller cleanup. Repeated calls return the same promise; cleanup failure rejects it.
    */
   destroy(): Promise<void>
+  /** Updates the resolver used by the assistant controller. */
+  setResolver(resolver: ToolResolver): void
+  /** Reconfigures the mounted chat element options while keeping the assistant controller. */
+  configureChat(options: Partial<Omit<WebMCPChatOptions, 'controller'>>): void
   readonly element: WebMCPChatElement | undefined
   readonly controller: PiController | undefined
 }

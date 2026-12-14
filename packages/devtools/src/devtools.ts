@@ -9,11 +9,13 @@ import {
   type ConfirmationEventDetail,
   type IntegrationDiagnostic,
   type IntegrationHealthReport,
+  type InvokedEventDetail,
   type JsonSchema,
   type RegisteredTool,
   type ToolContext,
   type ToolInvocation,
   type ToolInvocationResult,
+  type ToolInvocationStages,
   type WebMCPKitEvent,
   type WebMCPTool
 } from '@vampaz/webmcp-kit'
@@ -33,6 +35,8 @@ export interface MountDevtoolsOptions {
   placement?: 'fixed' | 'inline'
   /** Corner for fixed placement, in logical (writing-direction aware) terms. Default `bottom-end`. */
   position?: 'bottom-end' | 'bottom-start' | 'top-end' | 'top-start'
+  /** Color theme. Defaults to `dark`; `auto` follows `prefers-color-scheme`. */
+  theme?: 'auto' | 'light' | 'dark'
 }
 
 type ConfirmationOutcome = 'requested' | 'approved' | 'denied'
@@ -45,6 +49,9 @@ interface HistoryItem {
   input: Record<string, unknown>
   output?: unknown
   durationMs?: number
+  inputBytes?: number
+  outputBytes?: number
+  stages?: ToolInvocationStages
   detail: string
   timestamp: number
   source?: ToolContext['source']
@@ -52,15 +59,17 @@ interface HistoryItem {
 }
 
 interface PendingInvocation {
+  toolName: string
   input?: Record<string, unknown>
+  inputBytes?: number
   source?: ToolContext['source']
   confirmation?: ConfirmationOutcome
 }
 
-interface InvokedEventDetail {
-  id?: string
-  input?: Record<string, unknown>
-  source?: ToolContext['source']
+interface ToolStageSnapshot {
+  stages: Record<keyof ToolInvocationStages, string>
+  inputBytes?: number
+  outputBytes?: number
 }
 
 interface ToolView {
@@ -71,6 +80,7 @@ interface ToolView {
   mode: HTMLElement
   registration: RegisteredTool
   searchText: string
+  stages: HTMLElement
   status: HTMLElement
   textarea: HTMLTextAreaElement
 }
@@ -88,6 +98,15 @@ const overlayStyles = `
   --wmk-devtools-accent-soft: color-mix(in srgb, var(--wmk-devtools-accent-base) 14%, transparent);
   --wmk-devtools-accent-rule: color-mix(in srgb, var(--wmk-devtools-accent-base) 42%, transparent);
   --wmk-devtools-accent-text: color-mix(in srgb, var(--wmk-devtools-accent-base) 58%, white);
+  --wmk-devtools-bg: rgba(9, 17, 14, 0.96);
+  --wmk-devtools-surface: rgba(255, 255, 255, 0.035);
+  --wmk-devtools-surface-strong: rgba(255, 255, 255, 0.055);
+  --wmk-devtools-code-bg: rgba(0, 0, 0, 0.24);
+  --wmk-devtools-border: rgba(224, 234, 229, 0.14);
+  --wmk-devtools-text: #f7faf8;
+  --wmk-devtools-text-secondary: #c4d0c9;
+  --wmk-devtools-text-muted: #9aa8a1;
+  --wmk-devtools-error: #f39a8d;
   --wmk-devtools-edge-offset: 18px;
   --wmk-devtools-width: min(460px, calc(100% - 36px));
   --wmk-devtools-panel-max-height: min(720px, calc(100svh - 96px));
@@ -101,8 +120,34 @@ const overlayStyles = `
   align-items: end;
   gap: 12px;
   inline-size: var(--wmk-devtools-width);
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
   font: 500 14px/1.45 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.wmk-devtools[data-theme="light"] {
+  --wmk-devtools-accent-text: color-mix(in srgb, var(--wmk-devtools-accent-base) 84%, black);
+  --wmk-devtools-bg: rgba(252, 253, 252, 0.98);
+  --wmk-devtools-surface: rgba(16, 24, 21, 0.04);
+  --wmk-devtools-surface-strong: rgba(16, 24, 21, 0.07);
+  --wmk-devtools-code-bg: rgba(16, 24, 21, 0.06);
+  --wmk-devtools-border: rgba(16, 24, 21, 0.15);
+  --wmk-devtools-text: #101815;
+  --wmk-devtools-text-secondary: #33413b;
+  --wmk-devtools-text-muted: #5a6a62;
+  --wmk-devtools-error: #b42318;
+}
+@media (prefers-color-scheme: light) {
+  .wmk-devtools[data-theme="auto"] {
+    --wmk-devtools-accent-text: color-mix(in srgb, var(--wmk-devtools-accent-base) 84%, black);
+    --wmk-devtools-bg: rgba(252, 253, 252, 0.98);
+    --wmk-devtools-surface: rgba(16, 24, 21, 0.04);
+    --wmk-devtools-surface-strong: rgba(16, 24, 21, 0.07);
+    --wmk-devtools-code-bg: rgba(16, 24, 21, 0.06);
+    --wmk-devtools-border: rgba(16, 24, 21, 0.15);
+    --wmk-devtools-text: #101815;
+    --wmk-devtools-text-secondary: #33413b;
+    --wmk-devtools-text-muted: #5a6a62;
+    --wmk-devtools-error: #b42318;
+  }
 }
 .wmk-devtools:not(.wmk-devtools--inline, [data-open]) {
   inline-size: auto;
@@ -171,8 +216,8 @@ const overlayStyles = `
   max-height: var(--wmk-devtools-panel-max-height);
   overflow: auto;
   padding: 14px;
-  border: 1px solid rgba(224, 234, 229, 0.14);
-  background: rgba(9, 17, 14, 0.96);
+  border: 1px solid var(--wmk-devtools-border);
+  background: var(--wmk-devtools-bg);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(18px);
 }
@@ -194,15 +239,15 @@ const overlayStyles = `
 .wmk-devtools__warning,
 .wmk-devtools__preview,
 .wmk-devtools__history {
-  color: #9aa8a1;
+  color: var(--wmk-devtools-text-muted);
   font-size: 12px;
 }
 .wmk-devtools__health {
   display: grid;
   gap: 10px;
   padding: 12px;
-  border: 1px solid rgba(224, 234, 229, 0.12);
-  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--wmk-devtools-border);
+  background: var(--wmk-devtools-surface);
 }
 .wmk-devtools__health-header {
   display: flex;
@@ -211,17 +256,17 @@ const overlayStyles = `
   gap: 12px;
 }
 .wmk-devtools__health-title {
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
   font-weight: 800;
 }
 .wmk-devtools__health-summary {
-  color: #c4d0c9;
+  color: var(--wmk-devtools-text-secondary);
   font-size: 12px;
 }
 .wmk-devtools__badge {
-  border: 1px solid rgba(224, 234, 229, 0.18);
+  border: 1px solid var(--wmk-devtools-border);
   padding: 3px 7px;
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
   font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
@@ -239,7 +284,7 @@ const overlayStyles = `
 .wmk-devtools__badge--error {
   border-color: rgba(243, 154, 141, 0.48);
   background: rgba(243, 154, 141, 0.12);
-  color: #f6aca2;
+  color: var(--wmk-devtools-error);
 }
 .wmk-devtools__tool-badges {
   display: flex;
@@ -248,9 +293,9 @@ const overlayStyles = `
 }
 .wmk-devtools__tool-badge {
   width: max-content;
-  border: 1px solid rgba(224, 234, 229, 0.18);
+  border: 1px solid var(--wmk-devtools-border);
   padding: 3px 7px;
-  color: #c4d0c9;
+  color: var(--wmk-devtools-text-secondary);
   font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
@@ -260,6 +305,36 @@ const overlayStyles = `
   background: var(--wmk-devtools-accent-soft);
   color: var(--wmk-devtools-accent-text);
 }
+.wmk-devtools__tool-badge--consequential {
+  border-color: rgba(243, 154, 141, 0.48);
+  background: rgba(243, 154, 141, 0.12);
+  color: var(--wmk-devtools-error);
+}
+.wmk-devtools__tool-badge--untrusted {
+  border-color: rgba(245, 185, 113, 0.48);
+  background: rgba(245, 185, 113, 0.12);
+  color: #f5b971;
+}
+.wmk-devtools__stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.wmk-devtools__stage {
+  border: 1px solid var(--wmk-devtools-border);
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--wmk-devtools-text-muted);
+}
+.wmk-devtools__stage--passed {
+  border-color: var(--wmk-devtools-accent-rule);
+  color: var(--wmk-devtools-accent-text);
+}
+.wmk-devtools__stage--failed,
+.wmk-devtools__stage--denied {
+  border-color: rgba(243, 154, 141, 0.48);
+  color: var(--wmk-devtools-error);
+}
 .wmk-devtools__diagnostics {
   display: grid;
   gap: 8px;
@@ -267,26 +342,26 @@ const overlayStyles = `
 .wmk-devtools__diagnostic {
   display: grid;
   gap: 3px;
-  border-left: 3px solid rgba(224, 234, 229, 0.22);
+  border-left: 3px solid var(--wmk-devtools-border);
   padding: 2px 0 2px 9px;
-  color: #c4d0c9;
+  color: var(--wmk-devtools-text-secondary);
   font-size: 12px;
 }
 .wmk-devtools__diagnostic--warning {
   border-left-color: var(--wmk-devtools-accent-text);
 }
 .wmk-devtools__diagnostic--error {
-  border-left-color: #f39a8d;
+  border-left-color: var(--wmk-devtools-error);
 }
 .wmk-devtools__diagnostic strong {
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
 }
 .wmk-devtools__diagnostic span {
-  color: #9aa8a1;
+  color: var(--wmk-devtools-text-muted);
 }
 .wmk-devtools__title {
   margin: 3px 0 0;
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
   font-size: 20px;
   font-weight: 800;
   line-height: 1.15;
@@ -301,42 +376,42 @@ const overlayStyles = `
   display: grid;
   gap: 10px;
   padding: 13px;
-  border: 1px solid rgba(224, 234, 229, 0.12);
-  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--wmk-devtools-border);
+  background: var(--wmk-devtools-surface);
 }
 .wmk-devtools__tool strong {
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
   font-weight: 800;
 }
 .wmk-devtools__tool p {
   margin: 0;
-  color: #c4d0c9;
+  color: var(--wmk-devtools-text-secondary);
   line-height: 1.35;
 }
 .wmk-devtools__tool textarea {
   min-height: 76px;
   width: 100%;
   resize: vertical;
-  border: 1px solid rgba(224, 234, 229, 0.16);
+  border: 1px solid var(--wmk-devtools-border);
   background: #f6f4ee;
   color: #101815;
   padding: 10px;
 }
 .wmk-devtools__tool textarea[aria-invalid="true"] {
-  border-color: #f39a8d;
+  border-color: var(--wmk-devtools-error);
   box-shadow: 0 0 0 2px rgba(243, 154, 141, 0.32);
 }
 .wmk-devtools__filter {
   display: grid;
   gap: 4px;
-  color: #9aa8a1;
+  color: var(--wmk-devtools-text-muted);
   font-size: 12px;
 }
 .wmk-devtools__filter input {
   min-height: 36px;
-  border: 1px solid rgba(224, 234, 229, 0.16);
-  background: rgba(255, 255, 255, 0.055);
-  color: #f7faf8;
+  border: 1px solid var(--wmk-devtools-border);
+  background: var(--wmk-devtools-surface-strong);
+  color: var(--wmk-devtools-text);
   padding: 6px 10px;
 }
 .wmk-devtools__tools {
@@ -350,16 +425,16 @@ const overlayStyles = `
   margin: 0;
   padding: 0;
   list-style: none;
-  color: #c4d0c9;
+  color: var(--wmk-devtools-text-secondary);
   font-size: 12px;
 }
 .wmk-devtools__schema li {
-  border: 1px solid rgba(224, 234, 229, 0.14);
+  border: 1px solid var(--wmk-devtools-border);
   padding: 2px 6px;
   overflow-wrap: anywhere;
 }
 .wmk-devtools__schema code {
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
 }
 .wmk-devtools__schema em {
   color: var(--wmk-devtools-accent-text);
@@ -368,14 +443,14 @@ const overlayStyles = `
 }
 .wmk-devtools__tool-status {
   margin: 0;
-  color: #9aa8a1;
+  color: var(--wmk-devtools-text-muted);
   font-size: 12px;
 }
 .wmk-devtools__tool[data-busy] .wmk-devtools__tool-status {
   color: var(--wmk-devtools-accent-text);
 }
 .wmk-devtools__history-meta {
-  color: #9aa8a1;
+  color: var(--wmk-devtools-text-muted);
 }
 .wmk-devtools__actions {
   display: flex;
@@ -383,9 +458,9 @@ const overlayStyles = `
   flex-wrap: wrap;
 }
 .wmk-devtools__actions button {
-  border: 1px solid rgba(224, 234, 229, 0.16);
-  background: rgba(255, 255, 255, 0.055);
-  color: #f7faf8;
+  border: 1px solid var(--wmk-devtools-border);
+  background: var(--wmk-devtools-surface-strong);
+  color: var(--wmk-devtools-text);
   padding: 8px 10px;
   cursor: pointer;
 }
@@ -402,12 +477,12 @@ const overlayStyles = `
 .wmk-devtools__guidance {
   display: grid;
   gap: 6px;
-  border: 1px solid rgba(224, 234, 229, 0.12);
-  background: rgba(0, 0, 0, 0.16);
+  border: 1px solid var(--wmk-devtools-border);
+  background: var(--wmk-devtools-code-bg);
   padding: 10px;
 }
 .wmk-devtools__guidance strong {
-  color: #f7faf8;
+  color: var(--wmk-devtools-text);
   font-size: 12px;
 }
 .wmk-devtools__guidance ul {
@@ -415,12 +490,12 @@ const overlayStyles = `
   gap: 5px;
   margin: 0;
   padding-left: 16px;
-  color: #c4d0c9;
+  color: var(--wmk-devtools-text-secondary);
   font-size: 12px;
 }
 .wmk-devtools__error {
   margin: 0;
-  color: #f39a8d;
+  color: var(--wmk-devtools-error);
   font-size: 12px;
 }
 .wmk-devtools__quality {
@@ -430,21 +505,21 @@ const overlayStyles = `
 }
 .wmk-devtools__preview summary {
   cursor: pointer;
-  color: #9aa8a1;
+  color: var(--wmk-devtools-text-muted);
 }
 .wmk-devtools__preview pre,
 .wmk-devtools__history pre {
   overflow: auto;
   margin: 6px 0 0;
   padding: 10px;
-  background: rgba(0, 0, 0, 0.24);
-  color: #e9f0ec;
+  background: var(--wmk-devtools-code-bg);
+  color: var(--wmk-devtools-text);
   white-space: pre-wrap;
 }
 .wmk-devtools__history {
   display: grid;
   gap: 10px;
-  border-top: 1px solid rgba(224, 234, 229, 0.12);
+  border-top: 1px solid var(--wmk-devtools-border);
   padding-top: 12px;
 }
 .wmk-devtools__history-list {
@@ -511,8 +586,8 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
   style.textContent = overlayStyles
   const root = createElement(`
     <section class="wmk-devtools" aria-label="WebMCP Kit devtools">
-      <button class="wmk-devtools__toggle" type="button" data-action="toggle" aria-controls="${panelId}"></button>
-      <div class="wmk-devtools__panel" id="${panelId}">
+      <button class="wmk-devtools__toggle" part="toggle" type="button" data-action="toggle" aria-controls="${panelId}"></button>
+      <div class="wmk-devtools__panel" part="panel" id="${panelId}">
         <header class="wmk-devtools__header">
           <div>
             <div class="wmk-devtools__eyebrow">WebMCP Kit</div>
@@ -527,7 +602,7 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
         </label>
         <div class="wmk-devtools__tools"></div>
         <p class="wmk-devtools__meta" data-filter-empty hidden>No tools match the filter.</p>
-        <section class="wmk-devtools__history" aria-label="Invocation history">
+        <section class="wmk-devtools__history" part="history" aria-label="Invocation history">
           <strong>Invocation history</strong>
           <span data-history-empty>No invocations yet.</span>
           <div class="wmk-devtools__history-list"></div>
@@ -537,6 +612,7 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
   `)
   if (options.placement === 'inline') root.classList.add('wmk-devtools--inline')
   root.dataset.position = options.position ?? 'bottom-end'
+  root.dataset.theme = options.theme ?? 'dark'
   shadow.append(style, root)
 
   const toggle = query<HTMLButtonElement>(root, '.wmk-devtools__toggle')
@@ -564,24 +640,51 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
   const draftInputs = new Map<string, string>()
   const busyCounts = new Map<string, number>()
   const toolStatuses = new Map<string, string>()
+  const toolStages = new Map<string, ToolStageSnapshot>()
 
   const unsubscribe = subscribeWebMCPKitEvents(function handleEvent(event) {
     if (event.type === 'invoked') {
       const invocation = event.detail as InvokedEventDetail | undefined
-      if (invocation?.id) {
-        pendingInvocations.set(invocation.id, {
-          input: invocation.input,
-          source: invocation.source
+      const invocationId = invocation?.invocationId ?? invocation?.id
+      if (invocationId) {
+        pendingInvocations.set(invocationId, {
+          toolName: event.toolName,
+          input: invocation?.input as Record<string, unknown> | undefined,
+          inputBytes: invocation?.inputBytes,
+          source: invocation?.source
         })
       }
+      toolStages.set(event.toolName, {
+        stages: {
+          schema: 'running',
+          guard: 'pending',
+          confirmation: 'pending',
+          execute: 'pending',
+          outputSchema: 'pending'
+        },
+        inputBytes: invocation?.inputBytes
+      })
+      applyToolStages(event.toolName, toolViews.get(event.toolName))
       return
     }
 
     if (event.type === 'confirmation-requested' || event.type === 'confirmation-settled') {
       const confirmation = event.detail as ConfirmationEventDetail | undefined
-      const pending = confirmation ? pendingInvocations.get(confirmation.id) : undefined
+      const invocationId = confirmation?.invocationId ?? confirmation?.id
+      const pending = invocationId ? pendingInvocations.get(invocationId) : undefined
       if (pending && confirmation)
         pending.confirmation = getConfirmationOutcome(event.type, confirmation)
+      const currentStages = toolStages.get(event.toolName)
+      if (currentStages) {
+        currentStages.stages.schema = 'passed'
+        currentStages.stages.confirmation =
+          event.type === 'confirmation-requested'
+            ? 'running'
+            : confirmation?.approved
+              ? 'passed'
+              : 'denied'
+        applyToolStages(event.toolName, toolViews.get(event.toolName))
+      }
       return
     }
 
@@ -590,6 +693,14 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
       const invocation = result?.invocationId
         ? pendingInvocations.get(result.invocationId)
         : undefined
+      if (result?.stages) {
+        toolStages.set(event.toolName, {
+          stages: { ...result.stages },
+          inputBytes: result.inputBytes ?? invocation?.inputBytes,
+          outputBytes: result.outputBytes
+        })
+        applyToolStages(event.toolName, toolViews.get(event.toolName))
+      }
       history.unshift(toHistoryItem(nextHistoryId, event, invocation))
       nextHistoryId += 1
       if (result?.invocationId) {
@@ -738,6 +849,7 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
       view.article.remove()
       toolViews.delete(toolName)
       toolStatuses.delete(toolName)
+      toolStages.delete(toolName)
     }
     applyFilter()
   }
@@ -748,7 +860,7 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
     nextToolViewId += 1
     const name = escapeAttribute(tool.name)
     const article = createElement(`
-      <article class="wmk-devtools__tool">
+      <article class="wmk-devtools__tool" part="tool">
         <div class="wmk-devtools__meta" data-mode>${escapeHtml(registration.mode)}</div>
         <div class="wmk-devtools__tool-badges">${formatToolBadges(tool)}</div>
         <strong>${escapeHtml(tool.name)}</strong>
@@ -767,6 +879,7 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
           <button type="button" data-action="copy" data-tool-name="${name}">Copy as code</button>
         </div>
         <p class="wmk-devtools__tool-status" role="status" data-tool-status></p>
+        <div class="wmk-devtools__stages" data-tool-stages hidden></div>
       </article>
     `)
     const view: ToolView = {
@@ -777,11 +890,13 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
       mode: query(article, '[data-mode]'),
       registration,
       searchText: `${tool.name}\n${tool.description}`.toLowerCase(),
+      stages: query(article, '[data-tool-stages]'),
       status: query(article, '[data-tool-status]'),
       textarea: query(article, 'textarea')
     }
     view.textarea.value = getDraftInput(tool)
     applyToolStatus(tool.name, view)
+    applyToolStages(tool.name, view)
     return view
   }
 
@@ -898,6 +1013,23 @@ export function mountDevtoolsOverlay(options: MountDevtoolsOptions = {}): Devtoo
       running > 0
         ? `Invoking… ${running} call${running === 1 ? '' : 's'} running.`
         : (toolStatuses.get(toolName) ?? '')
+    applyToolStages(toolName, view)
+  }
+
+  function applyToolStages(toolName: string, view: ToolView | undefined) {
+    if (!view) return
+    const snapshot = toolStages.get(toolName)
+    if (!snapshot) {
+      view.stages.hidden = true
+      view.stages.innerHTML = ''
+      return
+    }
+    view.stages.hidden = false
+    const bytesHtml =
+      snapshot.inputBytes !== undefined || snapshot.outputBytes !== undefined
+        ? `<span class="wmk-devtools__meta">${snapshot.inputBytes ?? 0}B in · ${snapshot.outputBytes ?? 0}B out</span>`
+        : ''
+    view.stages.innerHTML = `${formatStageChips(snapshot.stages)}${bytesHtml}`
   }
 
   function getDraftInput(tool: WebMCPTool): string {
@@ -988,16 +1120,32 @@ function formatHistoryItem(item: HistoryItem): string {
   const meta = [
     `<time datetime="${escapeAttribute(time.toISOString())}">${escapeHtml(time.toLocaleTimeString())}</time>`,
     item.source ? escapeHtml(item.source) : '',
-    item.confirmation ? `confirmation ${escapeHtml(item.confirmation)}` : ''
+    item.confirmation ? `confirmation ${escapeHtml(item.confirmation)}` : '',
+    item.inputBytes !== undefined || item.outputBytes !== undefined
+      ? `${item.inputBytes ?? 0}B in · ${item.outputBytes ?? 0}B out`
+      : ''
   ].filter(Boolean)
+  const stages = item.stages
+    ? `<div class="wmk-devtools__stages">${formatStageChips(item.stages)}</div>`
+    : ''
   return `
     <article class="wmk-devtools__history-item">
       <span>${escapeHtml(item.toolName)} - ${escapeHtml(item.status)} - ${escapeHtml(item.detail)}${item.durationMs === undefined ? '' : ` - ${item.durationMs}ms`}</span>
       <span class="wmk-devtools__history-meta">${meta.join(' · ')}</span>
+      ${stages}
       <pre>${escapeHtml(formatHistoryData(item))}</pre>
       <button type="button" data-action="replay" data-history-id="${item.id}">Replay</button>
     </article>
   `
+}
+
+function formatStageChips(stages: Record<keyof ToolInvocationStages, string>): string {
+  return (['schema', 'guard', 'confirmation', 'execute', 'outputSchema'] as const)
+    .map(function formatStage(stage) {
+      const status = stages[stage]
+      return `<span class="wmk-devtools__stage wmk-devtools__stage--${escapeAttribute(status)}">${escapeHtml(stage)}: ${escapeHtml(status)}</span>`
+    })
+    .join('')
 }
 
 function createElement(markup: string): HTMLElement {
@@ -1031,13 +1179,27 @@ function createPromptPreview(name: string, description: string, inputSchema: Jso
 }
 
 function formatToolBadges(tool: WebMCPTool): string {
-  if (tool.annotations?.readOnlyHint !== true) return ''
-
-  return `
-    <span class="wmk-devtools__tool-badge wmk-devtools__tool-badge--readonly">
-      Read-only
-    </span>
-  `
+  const badges: Array<{ kind: string; label: string }> = []
+  if (tool.annotations?.readOnlyHint === true) {
+    badges.push({ kind: 'readonly', label: 'Read-only' })
+  }
+  if (tool.annotations?.consequentialHint === true) {
+    badges.push({ kind: 'consequential', label: 'Consequential' })
+  }
+  if (tool.annotations?.untrustedContentHint === true) {
+    badges.push({ kind: 'untrusted', label: 'Untrusted' })
+  }
+  if (typeof tool.guard === 'function') {
+    badges.push({ kind: 'guarded', label: 'Guarded' })
+  }
+  if (tool.confirmation || tool.annotations?.consequentialHint === true) {
+    badges.push({ kind: 'confirmation', label: 'Confirmation' })
+  }
+  return badges
+    .map(function renderBadge(badge) {
+      return `<span class="wmk-devtools__tool-badge wmk-devtools__tool-badge--${badge.kind}">${badge.label}</span>`
+    })
+    .join('')
 }
 
 function formatToolGuidance(tool: WebMCPTool, warnings: string[]): string {
@@ -1158,6 +1320,9 @@ function toHistoryItem(
     input: invocation?.input ?? {},
     output: result?.output,
     durationMs: result?.durationMs,
+    inputBytes: result?.inputBytes ?? invocation?.inputBytes,
+    outputBytes: result?.outputBytes,
+    stages: result?.stages,
     detail: result?.error ?? 'Completed',
     timestamp: event.timestamp,
     source: invocation?.source,

@@ -292,3 +292,143 @@ it('closes settings before a popup on Escape and restores focus when reopened', 
   expect(button.getAttribute('aria-expanded')).toBe('false')
   expect(root.activeElement).toBe(root.querySelector('textarea'))
 })
+
+it('dispatches model picker toggle events, invokes onModelPickerOpen, and renders loading or empty groups without fake options', function asyncProviderDiscovery() {
+  const fixture = controller()
+  const element = mount(fixture.api)
+  const root = element.shadowRoot!
+  const toggles: boolean[] = []
+  element.addEventListener('webmcp-chat-model-picker-toggle', (event) => {
+    toggles.push((event as CustomEvent<{ open: boolean }>).detail.open)
+  })
+  const onModelPickerOpen = vi.fn(() => {
+    // Synchronous or async update works without Shadow DOM observers.
+  })
+
+  element.configure({
+    controller: fixture.api,
+    settings: {
+      providers: [
+        {
+          id: 'local',
+          label: 'Local WebLLM',
+          loading: true,
+          emptyLabel: 'Checking cached models…',
+          models: []
+        },
+        {
+          id: 'empty-provider',
+          label: 'Custom Server',
+          showGroupWhenEmpty: true,
+          emptyLabel: 'No models found.',
+          models: []
+        }
+      ],
+      providerId: 'local',
+      onChange: vi.fn(),
+      onModelPickerOpen
+    }
+  })
+
+  const { button, popover, options } = picker(root)
+  expect(options).toEqual([])
+  const groups = Array.from(root.querySelectorAll<HTMLElement>('[role="group"]'))
+  expect(groups).toHaveLength(2)
+  expect(groups[0]?.getAttribute('aria-busy')).toBe('true')
+  expect(groups[0]?.querySelector('.model-group')?.classList.contains('visually-hidden')).toBe(
+    false
+  )
+  expect(groups[0]?.querySelector('.model-group-empty')?.textContent).toBe(
+    'Checking cached models…'
+  )
+  expect(groups[1]?.querySelector('.model-group-empty')?.textContent).toBe('No models found.')
+
+  button.click()
+  expect(popover.hidden).toBe(false)
+  expect(onModelPickerOpen).toHaveBeenCalledOnce()
+  expect(toggles).toEqual([true])
+  expect(groups[0]?.hidden).toBe(false)
+  expect(groups[1]?.hidden).toBe(false)
+  expect(root.querySelector<HTMLElement>('.model-empty')!.hidden).toBe(true)
+
+  element.configure({
+    controller: fixture.api,
+    settings: {
+      providers: [
+        {
+          id: 'local',
+          label: 'Local WebLLM',
+          loading: false,
+          models: [{ model: 'qwen', label: 'Qwen 2.5' }]
+        }
+      ],
+      providerId: 'local',
+      model: 'qwen',
+      onChange: vi.fn(),
+      onModelPickerOpen
+    }
+  })
+  expect(picker(root).options).toHaveLength(1)
+
+  button.click()
+  expect(popover.hidden).toBe(true)
+  expect(toggles).toEqual([true, false])
+})
+
+it('closes the picker on onModelPickerOpen errors, guards disconnected opens, and closes on element disconnect', async function pickerLifecycleAndErrors() {
+  const fixture = controller()
+  const element = mount(fixture.api)
+  const root = element.shadowRoot!
+  const toggles: boolean[] = []
+  element.addEventListener('webmcp-chat-model-picker-toggle', (event) => {
+    toggles.push((event as CustomEvent<{ open: boolean }>).detail.open)
+  })
+
+  const baseSettings = settings()
+  element.configure({
+    controller: fixture.api,
+    settings: {
+      ...baseSettings,
+      onModelPickerOpen() {
+        throw new Error('discovery failed')
+      }
+    }
+  })
+
+  const { button, popover } = picker(root)
+  expect(function openWithFailure() {
+    element.openModelPicker()
+  }).toThrow('discovery failed')
+  expect(popover.hidden).toBe(true)
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  expect(toggles).toEqual([false])
+
+  toggles.length = 0
+  element.configure({
+    controller: fixture.api,
+    settings: {
+      ...baseSettings,
+      onModelPickerOpen() {
+        element.configure({
+          controller: fixture.api,
+          settings: { ...baseSettings, disabled: true }
+        })
+      }
+    }
+  })
+  element.openModelPicker()
+  expect(popover.hidden).toBe(true)
+  expect(toggles).toEqual([false])
+
+  toggles.length = 0
+  element.configure({ controller: fixture.api, settings: baseSettings })
+  element.openModelPicker()
+  expect(popover.hidden).toBe(false)
+  expect(toggles).toEqual([true])
+
+  element.remove()
+  await Promise.resolve()
+  expect(popover.hidden).toBe(true)
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  expect(toggles).toEqual([true, false])
+})

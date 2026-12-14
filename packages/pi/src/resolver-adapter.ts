@@ -1,5 +1,6 @@
 import type { Message, ToolResultMessage } from '@earendil-works/pi-ai'
 import {
+  diagnoseResolverContext,
   validateToolResolution,
   type ResolverContext,
   type ResolverRunOptions,
@@ -42,7 +43,8 @@ export async function resolvePiRound(
   maxBytes: number,
   timeoutMs: number,
   currentRequest?: string,
-  correction?: string
+  correction?: string,
+  lastOutput?: unknown
 ): Promise<PiRoundResult> {
   const tools: WebMCPTool[] = descriptions.map(function describe(tool) {
     return {
@@ -148,6 +150,13 @@ export async function resolvePiRound(
         }
       : {})
   }
+  const { piCompletedActions: _completedActions, ...appContext } = context
+  const contextBytes = jsonBytes(appContext)
+  const warnings = diagnoseResolverContext({
+    context: appContext,
+    tools: descriptions,
+    ...(lastOutput !== undefined ? { lastOutput } : {})
+  })
   try {
     const resolution = await requestPiResolution(
       resolver,
@@ -158,7 +167,12 @@ export async function resolvePiRound(
       maxBytes,
       timeoutMs
     )
-    return { resolution, requestBytes: jsonBytes({ message, tools, context: currentContext }) }
+    return {
+      resolution,
+      requestBytes: jsonBytes({ message, tools, context: currentContext }),
+      contextBytes,
+      warnings
+    }
   } catch (error) {
     if (piError(error).code === 'limit_reached')
       throw new PiFailure(
@@ -196,6 +210,14 @@ function messageText(message: Message): string {
     : text
 }
 
+const untrustedTagPattern = /<(\/?\s*untrusted_content(?:\s[^>]*)?)>/gi
+
+function spotlightUntrusted(value: unknown): string {
+  const serialized = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value))
+  const escaped = serialized.replace(untrustedTagPattern, '&lt;$1&gt;')
+  return `<untrusted_content>${escaped}</untrusted_content>`
+}
+
 /** The tool outcome the model needs, without transport bookkeeping such as invocation IDs or timing. */
 export function modelVisibleToolResult(message: ToolResultMessage): unknown {
   const text = message.content
@@ -205,17 +227,63 @@ export function modelVisibleToolResult(message: ToolResultMessage): unknown {
     .join('\n')
   try {
     const result = JSON.parse(text) as Record<string, unknown>
-    if (result && typeof result === 'object' && typeof result.status === 'string')
+    if (result && typeof result === 'object' && typeof result.status === 'string') {
+      const untrusted = result.untrusted === true
+      const output =
+        result.output !== undefined
+          ? untrusted
+            ? spotlightUntrusted(result.output)
+            : result.output
+          : undefined
+      const error =
+        result.error !== undefined
+          ? untrusted && typeof result.error === 'string'
+            ? spotlightUntrusted(result.error)
+            : result.error
+          : undefined
       return {
         status: result.status,
         ...(result.code ? { code: result.code } : {}),
-        ...(result.error ? { error: result.error } : {}),
-        ...(result.output !== undefined ? { output: result.output } : {})
+        ...(error ? { error } : {}),
+        ...(untrusted && (output !== undefined || result.error !== undefined)
+          ? { untrusted: true }
+          : {}),
+        ...(output !== undefined ? { output } : {})
       }
+    }
   } catch {
     /* Plain text results stay text. */
   }
   return text
+}
+
+function stripPartialUntrustedTag(candidate: string, full: string): string {
+  const lastLt = candidate.lastIndexOf('<')
+  if (lastLt === -1 || candidate.slice(lastLt).includes('>')) return candidate
+  return /^<(\/?\s*untrusted_content(?:\s[^>]*)?)>/i.test(full.slice(lastLt))
+    ? candidate.slice(0, lastLt)
+    : candidate
+}
+
+function truncatePreviousResult(serialized: string): string {
+  const closeTag = '</untrusted_content>'
+  let limit = maxPreviousResultChars
+  while (limit > 0) {
+    const candidate = stripPartialUntrustedTag(serialized.slice(0, limit), serialized)
+    let depth = 0
+    for (const match of candidate.matchAll(untrustedTagPattern)) {
+      if (match[1]!.startsWith('/')) depth = Math.max(0, depth - 1)
+      else depth += 1
+    }
+    if (depth === 0) return candidate
+    const suffix = closeTag.repeat(depth)
+    if (candidate.length + suffix.length <= maxPreviousResultChars) {
+      return candidate + suffix
+    }
+    const nextLimit = maxPreviousResultChars - suffix.length
+    limit = nextLimit < limit ? nextLimit : limit - 1
+  }
+  return ''
 }
 
 function previousActions(messages: readonly Message[]) {
@@ -234,7 +302,7 @@ function previousActions(messages: readonly Message[]) {
       ...(calls.has(message.toolCallId) ? { input: calls.get(message.toolCallId)!.arguments } : {}),
       result:
         serialized.length > maxPreviousResultChars
-          ? { truncated: true, preview: serialized.slice(0, maxPreviousResultChars) }
+          ? { truncated: true, preview: truncatePreviousResult(serialized) }
           : result
     })
   }

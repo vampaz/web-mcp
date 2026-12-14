@@ -6,12 +6,18 @@ import { WebMCPKitError } from './kit-error'
 import type {
   RegisteredTool,
   RegisteredTools,
+  RegisterToolOptions,
   RegistrySnapshot,
   ToolInvocation,
   ToolInvocationResult,
   WebMCPTool
 } from './interfaces/tool'
-import { createInvocationId, createInvocationResult, invokeToolPipeline } from './invocation'
+import {
+  createInvocationId,
+  createInvocationResult,
+  invokeToolPipeline,
+  measureJsonBytes
+} from './invocation'
 import { registerNativeTool } from './native-adapter'
 import { getToolWarnings } from './quality'
 import { getSupportLabel, isWebMCPSupported } from './support'
@@ -49,16 +55,18 @@ if (isDevelopmentEnvironment()) {
 
 /** Registers one tool and returns its registration handle. */
 export function registerTool<TInput = Record<string, unknown>, TOutput = unknown>(
-  tool: WebMCPTool<TInput, TOutput>
+  tool: WebMCPTool<TInput, TOutput>,
+  options?: RegisterToolOptions
 ): RegisteredTool<TInput, TOutput> {
-  return registerToolWithCleanup(tool)
+  return registerToolWithCleanup(tool, undefined, 'imperative', [], options)
 }
 
 export function registerToolWithCleanup<TInput = Record<string, unknown>, TOutput = unknown>(
   tool: WebMCPTool<TInput, TOutput>,
   onUnregister?: () => void,
   nativeRegistrationKind: NativeRegistrationKind = 'imperative',
-  extraWarnings: readonly string[] = []
+  extraWarnings: readonly string[] = [],
+  options?: RegisterToolOptions
 ): RegisteredTool<TInput, TOutput> {
   assertValidTool(tool)
 
@@ -70,7 +78,7 @@ export function registerToolWithCleanup<TInput = Record<string, unknown>, TOutpu
   }
 
   const nativeRegistration =
-    nativeRegistrationKind === 'imperative' ? registerNativeTool(tool) : undefined
+    nativeRegistrationKind === 'imperative' ? registerNativeTool(tool, options) : undefined
   const hasNativeRegistration =
     nativeRegistrationKind === 'declarative' ? isWebMCPSupported() : Boolean(nativeRegistration)
   const warnings = [
@@ -127,13 +135,16 @@ export function registerToolWithCleanup<TInput = Record<string, unknown>, TOutpu
 }
 
 /** Registers every tool or none; one disposer unregisters the whole set. */
-export function registerTools(tools: readonly WebMCPTool[]): RegisteredTools {
+export function registerTools(
+  tools: readonly WebMCPTool[],
+  options?: RegisterToolOptions
+): RegisteredTools {
   const registrations: RegisteredTool[] = []
   function unregister() {
     for (const registration of registrations.splice(0).reverse()) registration.unregister()
   }
   try {
-    for (const tool of tools) registrations.push(registerTool(tool))
+    for (const tool of tools) registrations.push(registerTool(tool, options))
   } catch (error) {
     unregister()
     throw error
@@ -183,6 +194,7 @@ export async function invokeTool<TOutput = unknown>(
 ): Promise<ToolInvocationResult<TOutput>> {
   const startedAt = performance.now()
   const invocationId = invocation.id ?? createInvocationId()
+  const source = invocation.source ?? 'fallback'
   const registration = registeredTools.get(invocation.toolName)
 
   if (!registration) {
@@ -193,18 +205,34 @@ export async function invokeTool<TOutput = unknown>(
       undefined,
       `Tool "${invocation.toolName}" is not registered.`,
       'not_registered',
-      invocationId
+      invocationId,
+      {
+        parentInvocationId: invocation.parentInvocationId,
+        source,
+        stages: {
+          schema: 'skipped',
+          guard: 'skipped',
+          confirmation: 'skipped',
+          execute: 'skipped',
+          outputSchema: 'skipped'
+        },
+        inputBytes: measureJsonBytes(invocation.input),
+        outputBytes: 0
+      }
     )
   }
 
   const result = (await invokeToolPipeline(registration.tool, {
     invocationId,
+    ...(invocation.parentInvocationId !== undefined
+      ? { parentInvocationId: invocation.parentInvocationId }
+      : {}),
     isCurrent() {
       return registeredTools.get(invocation.toolName) === registration
     },
     input: invocation.input,
     signal: invocation.signal,
-    source: invocation.source ?? 'fallback',
+    source,
     startedAt,
     ...(invocation.requireConfirmation
       ? { requireConfirmation: invocation.requireConfirmation }

@@ -471,6 +471,64 @@ describe('devtools overlay', () => {
     }).not.toThrow()
     overlay.destroy()
   })
+
+  it('renders annotation/guard/confirmation badges, live stages, byte counts, theme, and parts', async () => {
+    registerTool(
+      defineTool({
+        name: 'delete_comment',
+        description: 'Delete a user comment after guard and confirmation checks.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string', description: 'Comment ID' } },
+          required: ['id'],
+          additionalProperties: false
+        },
+        annotations: {
+          consequentialHint: true,
+          untrustedContentHint: true
+        },
+        guard() {
+          return true
+        },
+        confirmation: { reason: 'Delete comment?' },
+        execute(input) {
+          return { deleted: input.id }
+        }
+      })
+    )
+
+    const overlay = mountDevtoolsOverlay({ theme: 'light' })
+    const root = query('.wmk-devtools')
+    expect(root.dataset.theme).toBe('light')
+    expect(query('[part="toggle"]')).toBeTruthy()
+    expect(query('[part="panel"]')).toBeTruthy()
+    expect(query('[part="tool"]')).toBeTruthy()
+    expect(query('[part="history"]')).toBeTruthy()
+
+    const badges = query('.wmk-devtools__tool-badges').textContent ?? ''
+    expect(badges).toContain('Consequential')
+    expect(badges).toContain('Untrusted')
+    expect(badges).toContain('Guarded')
+    expect(badges).toContain('Confirmation')
+
+    await invokeTool({ toolName: 'delete_comment', input: { id: 'c1' } })
+    await flushPromises()
+
+    const stages = query('[data-tool-stages]').textContent ?? ''
+    expect(stages).toContain('schema: passed')
+    expect(stages).toContain('guard: passed')
+    expect(stages).toContain('confirmation: passed')
+    expect(stages).toContain('execute: passed')
+    expect(stages).toContain('B in')
+    expect(stages).toContain('B out')
+
+    const historyItem = query('.wmk-devtools__history-item').textContent ?? ''
+    expect(historyItem).toContain('B in')
+    expect(historyItem).toContain('B out')
+    expect(historyItem).toContain('execute: passed')
+
+    overlay.destroy()
+  })
 })
 
 function getShadowRoot(): ShadowRoot {

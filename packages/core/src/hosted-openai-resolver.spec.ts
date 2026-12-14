@@ -473,4 +473,40 @@ describe('hosted endpoint resolution', function describeHostedEndpointResolution
 
     expect(resolver.status).toBe('ready')
   })
+
+  it('supports optional name, detail, and provider overrides', async function testOverrides() {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+          token: 'wmcp_session.test.signature',
+          tokenType: 'Bearer'
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          confidence: 0.91,
+          input: { ids: ['item_8'] },
+          reason: 'Selected water.',
+          toolName: 'select_items'
+        })
+      )
+    vi.stubGlobal('fetch', fetch)
+
+    const resolver = createHostedOpenAIResolver({
+      accessKey: paidAccessKey,
+      baseUrl: 'https://webmcp.example',
+      model: 'openrouter/auto',
+      name: 'Hosted OpenRouter',
+      detail: 'Custom hosted endpoint.',
+      provider: 'openrouter'
+    })
+    expect(resolver.name).toBe('Hosted OpenRouter')
+    expect(resolver.detail).toBe('Custom hosted endpoint.')
+    await resolver.resolve('Select water', [createSelectItemsTool()], {})
+
+    const resolveBody = JSON.parse(String(fetch.mock.calls[1]![1]?.body)) as { provider: string }
+    expect(resolveBody.provider).toBe('openrouter')
+  })
 })

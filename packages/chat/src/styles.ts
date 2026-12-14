@@ -66,8 +66,9 @@ button:disabled { opacity:.45; cursor:default }
 .icon-button svg { inline-size:1.2em; block-size:1.2em }
 button:focus-visible,textarea:focus-visible,summary:focus-visible,input:focus-visible,.transcript:focus-visible,.model-list:focus-visible { outline:2px solid var(--_accent); outline-offset:2px }
 .transcript:focus-visible,.model-list:focus-visible { outline-offset:-2px }
-.conversation { display:grid; position:relative; min-block-size:8em; min-inline-size:0 }
-.transcript { overflow:auto; overscroll-behavior:contain; min-block-size:0; padding:1.4em 1.15em; scrollbar-gutter:stable; scroll-padding-block:1.15em }
+.conversation { display:flex; flex-direction:column; position:relative; min-block-size:8em; min-inline-size:0 }
+.panel-notice { flex:none; margin:0; padding:.55em 1.15em; font-size:.86em; color:var(--_muted); background:var(--_surface); border-block-end:1px solid var(--_border); overflow-wrap:anywhere }
+.transcript { flex:1 1 auto; overflow:auto; overscroll-behavior:contain; min-block-size:0; padding:1.4em 1.15em; scrollbar-gutter:stable; scroll-padding-block:1.15em }
 ol { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:minmax(0,1fr); gap:1.15em }
 li { min-inline-size:0; overflow-wrap:anywhere; line-height:1.62 }
 li > strong { display:block; font-size:.85em; font-weight:600; color:var(--_muted); margin-block-end:.34em }
@@ -193,7 +194,8 @@ textarea:disabled { cursor:not-allowed }
 .model-badge { flex:none; max-inline-size:100%; overflow-wrap:anywhere; padding:.05em .55em; font-size:.86em; font-weight:500; color:var(--_warning); background:color-mix(in srgb,var(--_warning) 10%,transparent); border:1px solid color-mix(in srgb,var(--_warning) 30%,transparent); border-radius:2em }
 .model-check { inline-size:1.05em; block-size:1.05em; color:var(--_accent); visibility:hidden }
 .model-option[aria-selected=true] .model-check { visibility:visible }
-.model-empty,.model-note { margin:0; padding:.6em .65em; font-size:.86em; color:var(--_muted) }
+.model-empty,.model-note,.model-group-empty { margin:0; padding:.6em .65em; font-size:.86em; color:var(--_muted) }
+.model-group-empty { padding:.45em .65em }
 .model-note { flex:none; border-block-start:1px solid var(--_border); margin-block-start:.3em }
 .model-note[data-error] { color:var(--_error) }
 .suggestions { display:flex; flex-wrap:wrap; gap:.5em }

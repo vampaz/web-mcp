@@ -1,5 +1,10 @@
 import { createPiHarness, type PiController } from '@vampaz/webmcp-kit/pi'
-import { defineWebMCPChat, type WebMCPChatElement } from '@vampaz/webmcp-kit/chat'
+import {
+  defineWebMCPChat,
+  type WebMCPChatElement,
+  type WebMCPChatOptions
+} from '@vampaz/webmcp-kit/chat'
+import type { ToolResolver } from '@vampaz/webmcp-kit'
 import { createDeferred } from '../../core/src/deferred'
 import { createStateMachine } from '../../core/src/state-machine'
 import type { MountAssistantOptions, MountedAssistant } from './interfaces/assistant'
@@ -70,19 +75,37 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
     rejectReady = reject
   })
   let teardown: ReturnType<typeof createDeferred<void>> | undefined
+  let currentResolver = options.resolver
+  let currentChatOptions: Omit<WebMCPChatOptions, 'controller'> = { ...options.chat }
+  let markdownRenderer: WebMCPChatOptions['renderMessage'] | undefined
+  let appendedElement = false
   const lifecycle = createStateMachine<AssistantState, AssistantEvent>(
     { kind: 'initializing' },
     transitionAssistant
   )
 
+  function buildChatConfig(controller: PiController): WebMCPChatOptions {
+    return {
+      ...(markdownRenderer ? { renderMessage: markdownRenderer } : {}),
+      ...currentChatOptions,
+      mode: currentChatOptions.mode ?? 'popup',
+      controller
+    }
+  }
+
   void initialize()
 
   async function initialize() {
+    if (!options.element && !options.container) {
+      settleFailure(new Error('mountAssistant requires either container or element.'))
+      return
+    }
+
     let next: PiController
     try {
       next = await createPiHarness({
         session: options.session,
-        resolver: options.resolver,
+        resolver: currentResolver,
         ...(options.codeMode !== undefined ? { codeMode: options.codeMode } : {}),
         ...(options.context ? { context: options.context } : {}),
         ...(options.limits ? { limits: options.limits } : {}),
@@ -93,7 +116,35 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
       return
     }
 
-    if (lifecycle.state.kind === 'closing-initializing') {
+    if (lifecycle.state.kind !== 'initializing') {
+      await finishLateMount(next)
+      return
+    }
+
+    if (currentResolver !== options.resolver) {
+      try {
+        next.setResolver?.(currentResolver)
+      } catch (error) {
+        await settleMountFailure(error, undefined, next)
+        return
+      }
+    }
+
+    if (options.markdown && !currentChatOptions.renderMessage) {
+      try {
+        const { renderMarkdown } = await import('@vampaz/webmcp-kit/chat/markdown')
+        markdownRenderer = function renderAssistantMarkdown(message, target) {
+          if (message.role !== 'assistant') return false
+          renderMarkdown(message.text, target)
+          return true
+        }
+      } catch (error) {
+        await settleMountFailure(error, undefined, next)
+        return
+      }
+    }
+
+    if (lifecycle.state.kind !== 'initializing') {
       await finishLateMount(next)
       return
     }
@@ -101,33 +152,31 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
     let chat: WebMCPChatElement | undefined
     try {
       defineWebMCPChat()
-      chat = document.createElement('webmcp-chat') as WebMCPChatElement
-      const chatOptions = options.chat ?? {}
-      chat.configure({
-        ...chatOptions,
-        mode: chatOptions.mode ?? 'popup',
-        controller: next
-      })
+      chat = options.element ?? (document.createElement('webmcp-chat') as WebMCPChatElement)
+      chat.configure(buildChatConfig(next))
     } catch (error) {
       await settleMountFailure(error, chat, next)
       return
     }
 
     if (lifecycle.state.kind !== 'initializing') {
-      chat.remove()
+      if (appendedElement) chat.remove()
       await finishLateMount(next)
       return
     }
 
     try {
-      options.container.append(chat)
+      if (options.container && (!options.element || chat.parentNode !== options.container)) {
+        options.container.append(chat)
+        appendedElement = true
+      }
     } catch (error) {
       await settleMountFailure(error, chat, next)
       return
     }
 
     if (lifecycle.state.kind !== 'initializing') {
-      chat.remove()
+      if (appendedElement) chat.remove()
       await finishLateMount(next)
       return
     }
@@ -154,7 +203,7 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
   ) {
     let cleanup: { error: unknown } | undefined
     try {
-      chat?.remove()
+      if (appendedElement) chat?.remove()
     } catch (cause) {
       cleanup = { error: cause }
     }
@@ -189,7 +238,7 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
 
   async function finishMounted(state: Extract<AssistantState, { kind: 'closing-mounted' }>) {
     try {
-      state.element.remove()
+      if (appendedElement) state.element.remove()
       await state.controller.destroy()
     } catch (error) {
       lifecycle.send({ type: 'destroyed' })
@@ -235,6 +284,18 @@ export function mountAssistant(options: MountAssistantOptions): MountedAssistant
   return {
     ready,
     destroy,
+    setResolver(resolver: ToolResolver) {
+      currentResolver = resolver
+      if (lifecycle.state.kind === 'mounted') {
+        lifecycle.state.controller.setResolver?.(resolver)
+      }
+    },
+    configureChat(partial) {
+      currentChatOptions = { ...currentChatOptions, ...partial }
+      if (lifecycle.state.kind === 'mounted') {
+        lifecycle.state.element.configure(buildChatConfig(lifecycle.state.controller))
+      }
+    },
     get element() {
       const state = lifecycle.state
       return state.kind === 'mounted' ? state.element : undefined

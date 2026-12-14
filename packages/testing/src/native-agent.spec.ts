@@ -185,3 +185,47 @@ it('rejects speculative sequences even if a resolver ignores singleStep', async 
   expect(resolve).toHaveBeenCalledTimes(2)
   expect(executeTool).not.toHaveBeenCalled()
 })
+
+it('handles plain-string and already-parsed object native tool results without throwing SyntaxError', async () => {
+  const plainTool = {
+    name: 'plain_read',
+    description: 'Return plain text.',
+    inputSchema: { type: 'object', properties: {} }
+  }
+  const objectTool = {
+    name: 'object_read',
+    description: 'Return an object directly.',
+    inputSchema: { type: 'object', properties: {} }
+  }
+  const executeTool = vi.fn(async (tool: { name: string }) =>
+    tool.name === 'plain_read' ? 'Plain text status' : { ok: true, count: 2 }
+  )
+  Object.assign(document, {
+    modelContext: { getTools: async () => [plainTool, objectTool], executeTool }
+  })
+  const resolve = vi
+    .fn()
+    .mockResolvedValueOnce({ toolName: 'plain_read', input: {}, confidence: 1, reason: 'Plain.' })
+    .mockResolvedValueOnce({ toolName: 'object_read', input: {}, confidence: 1, reason: 'Object.' })
+    .mockResolvedValueOnce({
+      toolName: 'agent_reply',
+      input: { text: 'Both succeeded.' },
+      confidence: 1,
+      reason: 'Done.'
+    })
+
+  const report = await runNativeWebMCPAgent(fakePage(), {
+    resolver: { resolve } as unknown as ToolResolver,
+    message: 'Read both.'
+  })
+
+  expect(report).toMatchObject({
+    outcome: 'replied',
+    toolCalls: 2,
+    reply: 'Both succeeded.'
+  })
+  expect(report.steps.map((step) => step.result)).toEqual([
+    'Plain text status',
+    { ok: true, count: 2 }
+  ])
+})

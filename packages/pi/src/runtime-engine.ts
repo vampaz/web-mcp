@@ -23,6 +23,7 @@ import {
 import type {
   PiActivity,
   PiController,
+  PiDiagnostics,
   PiError,
   PiRuntimeOptions,
   PiSnapshot,
@@ -32,12 +33,18 @@ import { abortable, jsonBytes, piError, PiFailure } from './errors'
 import { createPiModels, piModel, type PiRoundResult } from './model-adapter'
 import { piRefreshCatalogToolName, resolvePiRound } from './resolver-adapter'
 import { normalizeMessages, lastTurnState, piActionInvokingKind, readPiHistory } from './recovery'
-import type { PiToolCatalog, PiToolDescription } from './interfaces/host'
+import type { PiReadProgramSummary, PiToolCatalog, PiToolDescription } from './interfaces/host'
 import { executeReadProgram, piExecuteTool, piOfferedTools } from './code-mode'
 import { transitionAction, withActionRisk } from './action-state'
 import type { PiActionState, PiActionEvent, PiActionOutcome } from './interfaces/action-outcome'
 import { piSessionKey, resolvePiLimits } from './session'
-import { clearPiStorage, openPiStorage, piStorageExists, type PiBrowserStorage } from './storage'
+import {
+  clearPiStorage,
+  openPiStorage,
+  piStorageExists,
+  PiMemoryStorage,
+  type PiBrowserStorage
+} from './storage'
 import type { RuntimeState, RuntimeEvent } from './interfaces/runtime-state'
 import { transitionRuntime } from './runtime-state'
 import { piCompactionPolicy, summarizePiHistory } from './compaction'
@@ -47,7 +54,13 @@ const context = BACKGROUND_CONTEXT
 export async function openRuntime(options: PiRuntimeOptions): Promise<PiController> {
   const key = piSessionKey(options.session)
   const limits = resolvePiLimits(options.limits)
-  if (typeof indexedDB === 'undefined' || typeof navigator === 'undefined' || !navigator.locks)
+  const storageMode = options.storage ?? 'indexeddb'
+  let activeResolver = options.resolver
+  let memoryStorage: PiMemoryStorage | undefined
+  if (
+    storageMode === 'indexeddb' &&
+    (typeof indexedDB === 'undefined' || typeof navigator === 'undefined' || !navigator.locks)
+  )
     throw new PiFailure(
       'unsupported',
       'Durable chat requires IndexedDB and Web Locks in a secure browser context.'
@@ -69,7 +82,10 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
     }
   )
   // Other tabs and controllers reload when this conversation changes.
-  const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(key)
+  const channel =
+    storageMode === 'memory' || typeof BroadcastChannel === 'undefined'
+      ? undefined
+      : new BroadcastChannel(key)
   ;(channel as { unref?: () => void } | undefined)?.unref?.()
   channel?.addEventListener('message', function changedElsewhere(event: MessageEvent) {
     lifecycle.send(
@@ -109,7 +125,10 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
       !lifecycle.send(
         { type: 'start', operation: { kind, controller, promise } },
         function begin() {
-          if (kind === 'running') publish({ ...snapshot, state: 'running', error: undefined })
+          if (kind === 'running') {
+            const { diagnostics: _diagnostics, ...rest } = snapshot
+            publish({ ...rest, state: 'running', error: undefined })
+          }
           task.resolve(
             Promise.resolve().then(function runTurn() {
               return run(
@@ -182,6 +201,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
     waitSignal: AbortSignal | undefined,
     operation: () => Promise<T>
   ): Promise<T> {
+    if (storageMode === 'memory') return operation()
     return navigator.locks.request(
       key,
       waitSignal ? { signal: waitSignal } : { ifAvailable: true },
@@ -227,7 +247,9 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
       transitionCorrection
     )
     let activity: PiActivity | undefined
-    let storage: PiBrowserStorage | undefined
+    let latestDiagnostics: PiDiagnostics | undefined
+    let lastToolOutput: unknown
+    let storage: PiBrowserStorage | PiMemoryStorage | undefined
     // An action reached the page but its result is not recorded yet.
     const action = createStateMachine<PiActionState, PiActionEvent>(
       { kind: 'not-started' },
@@ -258,8 +280,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
           ])
           let model: ResolverModelLimits | undefined
           try {
-            if (text !== undefined && options.resolver.getModelLimits)
-              model = await abortable(options.resolver.getModelLimits(modelSignal), modelSignal)
+            if (text !== undefined && activeResolver.getModelLimits)
+              model = await abortable(activeResolver.getModelLimits(modelSignal), modelSignal)
           } catch (error) {
             signal.throwIfAborted()
             throw new PiFailure(
@@ -273,7 +295,11 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
           // A reload must not create a database: a missing one was cleared by another controller,
           // and recreating it would leave an empty conversation behind. Opening still creates it,
           // so unavailable storage is reported as soon as a controller opens.
-          if (reloading && (await piStorageExists(key)) === false) {
+          if (
+            reloading &&
+            ((storageMode === 'indexeddb' && (await piStorageExists(key)) === false) ||
+              (storageMode === 'memory' && !memoryStorage))
+          ) {
             publish({
               state: 'idle',
               messages: [],
@@ -298,7 +324,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                         throw new PiFailure('stale_document', 'The turn is no longer active.')
                       setActivity({ kind: 'compacting' })
                       const summary = await summarizePiHistory(
-                        options.resolver,
+                        activeResolver,
                         compaction.entries[0]?.kind === 'pi.compaction'
                           ? compaction.messages.slice(1)
                           : compaction.messages,
@@ -362,7 +388,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
             currentSignal: AbortSignal,
             callId: string,
             markInvoking: (name: string) => Promise<void>,
-            nested: boolean
+            nested: boolean,
+            parentInvocationId?: string
           ): Promise<ToolInvocationResult> {
             chargeCall()
             const current = await currentCatalog(revision, currentSignal)
@@ -395,10 +422,24 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
             await markInvoking(name)
             currentSignal.throwIfAborted()
             const invocation = action.act({ type: 'invoke', callId }, function invoke() {
-              const requireApproval =
-                untrustedContentSeen && tool.annotations?.readOnlyHint !== true
+              const fromUntrusted = untrustedContentSeen && tool.annotations?.readOnlyHint !== true
+              const consequential = tool.annotations?.consequentialHint === true
+              const requireApproval = fromUntrusted || consequential
+              const approvalReason = fromUntrusted
+                ? 'This action follows content from an untrusted source.'
+                : consequential
+                  ? 'This action makes a significant change.'
+                  : undefined
               return options.host.invoke(
-                { name, input, revision, ...(requireApproval ? { requireApproval: true } : {}) },
+                {
+                  name,
+                  input,
+                  revision,
+                  ...(requireApproval
+                    ? { requireApproval: true, ...(approvalReason ? { approvalReason } : {}) }
+                    : {}),
+                  ...(parentInvocationId !== undefined ? { parentInvocationId } : {})
+                },
                 currentSignal,
                 function progress(phase) {
                   setActivity({ kind: 'tool', toolName: name, phase })
@@ -483,7 +524,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                         async function invoke(
                           name: string,
                           args: Record<string, unknown>,
-                          signal: AbortSignal
+                          signal: AbortSignal,
+                          parentInvocationId?: string
                         ) {
                           return invokePage(
                             name,
@@ -492,20 +534,28 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                             signal,
                             api.callId,
                             markInvoking,
-                            tool === piExecuteTool
+                            tool === piExecuteTool,
+                            parentInvocationId
                           )
                         }
                         let result: ToolInvocationResult
+                        let programSummary: PiReadProgramSummary | undefined
+                        let untrusted = false
                         if (tool === piExecuteTool) {
                           chargeCall()
                           await currentCatalog(roundCatalog.revision, currentSignal)
                           setActivity({ kind: 'tool', toolName: tool.name, phase: 'running' })
-                          result = await executeReadProgram(
+                          const programOutcome = await executeReadProgram(
                             String(input.code),
                             roundCatalog.tools,
                             currentSignal,
-                            async function read(name, args, programSignal) {
-                              const readResult = await invoke(name, args, programSignal)
+                            async function read(name, args, programSignal, parentInvocationId) {
+                              const readResult = await invoke(
+                                name,
+                                args,
+                                programSignal,
+                                parentInvocationId
+                              )
                               action.send({ type: 'receive', callId: api.callId })
                               await api.commit(function record(tx) {
                                 return tx.appendEntry(api.conversationId, {
@@ -522,11 +572,21 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                             (readTool, args, readResult) =>
                               recordRead(readTool, roundCatalog.revision, args, readResult)
                           )
+                          result = programOutcome.result
+                          programSummary = programOutcome.summary
+                          untrusted = programOutcome.untrusted
                           if (result.status === 'success')
                             await currentCatalog(roundCatalog.revision, currentSignal)
                         } else {
                           result = await invoke(tool.name, input, currentSignal)
+                          untrusted =
+                            tool.annotations?.untrustedContentHint === true &&
+                            (result.status === 'success' || Boolean(result.error))
                         }
+                        lastToolOutput =
+                          result.status === 'success' && result.output !== undefined
+                            ? result.output
+                            : undefined
                         // The next request must still fit the result beside history, tools and context.
                         if (jsonBytes(result) > turnLimits.maxRequestBytes / 2)
                           throw new PiFailure(
@@ -589,6 +649,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                           ...(result.code ? { code: result.code } : {}),
                           ...(result.error ? { error: result.error } : {}),
                           ...(result.details ? { details: result.details } : {}),
+                          ...(untrusted ? { untrusted: true } : {}),
+                          ...(programSummary ? { programSummary } : {}),
                           ...(result.output !== undefined ? { output: result.output } : {})
                         }
                         return {
@@ -652,7 +714,7 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
               }
               function round(correction?: string) {
                 return resolvePiRound(
-                  options.resolver,
+                  activeResolver,
                   messages,
                   piOfferedTools(current.tools, options.codeMode !== false),
                   roundContext,
@@ -660,7 +722,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                   turnLimits.maxRequestBytes,
                   turnLimits.requestTimeoutMs,
                   text,
-                  correction
+                  correction,
+                  lastToolOutput
                 )
               }
               let result: PiRoundResult
@@ -700,13 +763,23 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
               const latest = await discover(currentSignal)
               if (latest.revision !== current.revision)
                 return { resolution: refreshCatalog(latest) }
+              latestDiagnostics = {
+                contextBytes: result.contextBytes ?? 0,
+                ...(result.requestBytes !== undefined ? { requestBytes: result.requestBytes } : {}),
+                warnings: result.warnings ?? []
+              }
               return result
             } catch (error) {
               failure = piError(error)
               throw error
             }
           }, turnLimits.contextTokens)
-          storage = await openPiStorage(key, limits.maxHistoryBytes)
+          if (storageMode === 'memory') {
+            memoryStorage ??= new PiMemoryStorage(limits.maxHistoryBytes)
+            storage = memoryStorage
+          } else {
+            storage = await openPiStorage(key, limits.maxHistoryBytes)
+          }
           try {
             harness = await Harness.open(
               storage,
@@ -786,7 +859,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
                 historyBytes: openedStorage.usedBytes,
                 maxHistoryBytes: limits.maxHistoryBytes
               },
-              ...(running && activity ? { activity } : {})
+              ...(running && activity ? { activity } : {}),
+              ...(latestDiagnostics ? { diagnostics: latestDiagnostics } : {})
             })
           }
           update(watch.value)
@@ -844,7 +918,8 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
             state: wasInterrupted ? 'interrupted' : failure ? 'error' : 'idle',
             messages,
             usage: usage(),
-            ...(finalError ? { error: finalError } : {})
+            ...(finalError ? { error: finalError } : {}),
+            ...(latestDiagnostics ? { diagnostics: latestDiagnostics } : {})
           })
           return {
             status: wasInterrupted ? 'interrupted' : failure ? 'error' : 'completed',
@@ -947,8 +1022,13 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
           { type: 'start', operation: { kind: 'clearing', promise } },
           function clear() {
             task.resolve(
-              withLock(undefined, function removeStorage() {
-                return clearPiStorage(key)
+              withLock(undefined, async function removeStorage() {
+                if (storageMode === 'memory') {
+                  await memoryStorage?.dispose(context)
+                  memoryStorage = new PiMemoryStorage(limits.maxHistoryBytes)
+                } else {
+                  await clearPiStorage(key)
+                }
               })
                 .then(function cleared() {
                   publishEmpty()
@@ -976,6 +1056,18 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
         throw new PiFailure('conversation_busy', 'Wait for the current operation to finish.')
       await reload(false)
     },
+    setResolver(resolver) {
+      if (lifecycle.state.kind === 'closing' || lifecycle.state.kind === 'closed')
+        throw new PiFailure('conversation_busy', 'This conversation has closed.')
+      if (lifecycle.state.kind !== 'ready')
+        throw new PiFailure(
+          'conversation_busy',
+          'Stop the current turn before switching resolvers.'
+        )
+      if (!resolver || typeof resolver.resolve !== 'function')
+        throw new PiFailure('configuration', 'Provide a valid resolver.')
+      activeResolver = resolver
+    },
     destroy() {
       if (lifecycle.state.kind === 'closed') return Promise.resolve()
       if (lifecycle.state.kind === 'closing') return lifecycle.state.promise
@@ -988,6 +1080,10 @@ export async function openRuntime(options: PiRuntimeOptions): Promise<PiControll
         task.resolve(
           Promise.resolve().then(async function finish() {
             if ('promise' in previous) await previous.promise.catch(function settled() {})
+            if (storageMode === 'memory') {
+              await memoryStorage?.dispose(context).catch(function disposed() {})
+              memoryStorage = undefined
+            }
             lifecycle.send({ type: 'closed' }, function closed() {
               channel?.close()
               publish({ ...snapshot, state: 'closed' })

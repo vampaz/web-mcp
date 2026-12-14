@@ -18,20 +18,29 @@ export { formatOpenAITool, formatOpenAITools, type OpenAIFunctionTool } from './
 export { subscribeWebMCPKitEvents } from './events'
 export {
   assertWebMCPIntegration,
+  diagnoseResolverContext,
   getIntegrationHealthReport,
-  type IntegrationHealthOptions
+  type DiagnoseResolverContextOptions,
+  type IntegrationHealthOptions,
+  type ResolverContextDiagnostic
 } from './diagnostics'
 export {
+  handleDeclarativeFormSubmit,
   inferFormInputSchema,
   registerFormTool,
+  type DeclarativeFormFieldError,
   type FormInput,
+  type HandleDeclarativeFormSubmitOptions,
+  type HandleDeclarativeFormSubmitResult,
   type RegisterFormToolFieldOptions,
-  type RegisterFormToolOptions
+  type RegisterFormToolOptions,
+  type WebMCPSubmitEvent
 } from './forms'
 export type {
   ConfirmationEventDetail,
   IntegrationDiagnostic,
   IntegrationHealthReport,
+  InvokedEventDetail,
   JsonSchema,
   ResolverContext,
   ResolverAuth,
@@ -41,8 +50,10 @@ export type {
   ResolverProviderKind,
   ResolverRequest,
   ResolverRunOptions,
+  RegisteredEventDetail,
   RegisteredTool,
   RegisteredTools,
+  RegisterToolOptions,
   RegistrySnapshot,
   ToolConfirmation,
   ToolAnnotations,
@@ -50,6 +61,8 @@ export type {
   ToolInvocation,
   ToolInvocationErrorCode,
   ToolInvocationResult,
+  ToolInvocationStages,
+  ToolInvocationStageStatus,
   ToolResolution,
   ToolResolutionStep,
   ToolResolver,
@@ -65,6 +78,8 @@ export { WebMCPKitError, isWebMCPKitError, type WebMCPKitErrorCode } from './kit
 export { ToolExecutionError, isToolExecutionError } from './tool-execution-error'
 export { lintTool, type ToolLintIssue } from './quality'
 export {
+  createStructuredToolResolutionSchema,
+  createToolResolutionSchema,
   isResolverOutcomeToolName,
   resolverOutcomeToolNames,
   ToolResolutionValidationError,
@@ -74,6 +89,28 @@ export {
   type ToolResolutionValidationOptions,
   type ToolResolutionValidationTool
 } from './resolution-validation'
+export {
+  createResolverMessages,
+  createResolverPrompt,
+  createResolverToolCatalog,
+  type ResolverPromptTool,
+  type ResolverToolCatalogEntry
+} from './resolver-prompt'
+export {
+  createPaginationSchemaProperties,
+  paginateItems,
+  validateRevision,
+  type PaginatedResult,
+  type PaginateItemsOptions,
+  type RevisionValidationResult
+} from './pagination'
+export {
+  createToolTraceStore,
+  type ToolTraceEntry,
+  type ToolTraceMetrics,
+  type ToolTraceStore,
+  type ToolTraceStoreOptions
+} from './trace-store'
 export {
   getRegistrySnapshot,
   getTool,

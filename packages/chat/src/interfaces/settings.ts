@@ -19,6 +19,12 @@ export interface WebMCPChatProvider {
   /** Short tag for a provider offered without models. */
   badge?: string
   icon?: WebMCPChatProviderIcon
+  /** Shows a loading indicator for this provider group instead of a selectable option when `models` is empty. */
+  loading?: boolean
+  /** Message rendered inside this provider group when `models` is empty and `showGroupWhenEmpty` or `loading` is set. */
+  emptyLabel?: string
+  /** Keeps the provider group visible with its empty state instead of collapsing to a single provider option. */
+  showGroupWhenEmpty?: boolean
   models: readonly WebMCPChatModelOption[]
 }
 
@@ -30,6 +36,8 @@ export interface WebMCPChatSettings {
   error?: string
   /** Disable changes while the application is switching providers or running a turn. */
   disabled?: boolean
+  /** Called when the user opens the composer model picker. */
+  onModelPickerOpen?: () => void
   /**
    * Called when the user picks a model. `model` is absent for a provider offered without models.
    */

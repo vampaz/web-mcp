@@ -46,7 +46,11 @@ it.each(['json_schema', 'json_object', 'text'] as const)(
       const structured = responseFormat === 'json_schema'
       const schema = structured
         ? request.response_format.json_schema.schema
-        : JSON.parse(prompt.split('\n\n').at(-1)!)
+        : JSON.parse(
+            prompt
+              .split('\n\n')
+              .find((part) => part.startsWith('{') && part.includes('"toolName"'))!
+          )
       expect(validateJsonValue(structured ? { action: checkpoint } : checkpoint, schema)).toEqual(
         []
       )

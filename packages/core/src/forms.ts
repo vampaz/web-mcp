@@ -1,5 +1,5 @@
 import { defineTool } from './define-tool'
-import type { JsonSchema, RegisteredTool, WebMCPTool } from './interfaces/tool'
+import type { JsonSchema, RegisteredTool, ToolAnnotations, WebMCPTool } from './interfaces/tool'
 import { registerToolWithCleanup } from './registry'
 import { formatJsonValueValidationError, validateJsonValue } from './schema'
 import { isWebMCPSupported } from './support'
@@ -8,6 +8,7 @@ export interface RegisterFormToolOptions<TOutput = FormData> {
   form: HTMLFormElement
   name: string
   description: string
+  annotations?: ToolAnnotations
   confirmation?: WebMCPTool<FormInput, TOutput>['confirmation']
   fields?: Record<string, RegisterFormToolFieldOptions>
   execute?: (input: FormInput, form: HTMLFormElement) => Promise<TOutput> | TOutput
@@ -37,6 +38,7 @@ export function registerFormTool<TOutput = FormData>(
   const tool = defineTool<FormInput, TOutput>({
     name: options.name,
     description: options.description,
+    ...(options.annotations ? { annotations: options.annotations } : {}),
     inputSchema,
     confirmation: options.confirmation,
     execute(input) {
@@ -74,7 +76,11 @@ export function registerFormTool<TOutput = FormData>(
 function getNativeFormConfirmationWarnings<TOutput>(
   options: RegisterFormToolOptions<TOutput>
 ): string[] {
-  if (!options.confirmation || !isWebMCPSupported()) return []
+  if (
+    (!options.confirmation && options.annotations?.consequentialHint !== true) ||
+    !isWebMCPSupported()
+  )
+    return []
 
   const warnings = [
     'Native WebMCP form tools do not run the kit confirmation pipeline; enforce approval in the form submit handler.'
@@ -162,7 +168,7 @@ export function inferFormInputSchema(form: HTMLFormElement): JsonSchema {
 function inferFieldSchema(
   field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
 ): JsonSchema {
-  if (field instanceof HTMLInputElement && field.type === 'number') {
+  if (field instanceof HTMLInputElement && (field.type === 'number' || field.type === 'range')) {
     return {
       type: 'number',
       ...getNumberConstraints(field),
@@ -183,7 +189,7 @@ function inferFieldSchema(
   }
 
   if (field instanceof HTMLSelectElement) {
-    const options = Array.from(field.options)
+    const enabledOptions = Array.from(field.options)
       .filter(function isEnabledOption(option) {
         return (
           !option.disabled &&
@@ -192,15 +198,38 @@ function inferFieldSchema(
         )
       })
       .map(function mapOption(option) {
-        return option.value
+        return {
+          value: option.value,
+          label: option.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+        }
       })
+
+    const options = enabledOptions.map(function getValue(option) {
+      return option.value
+    })
+    const hasDescriptiveLabels = enabledOptions.some(function hasDistinctLabel(option) {
+      return (
+        option.value !== '' &&
+        option.label !== '' &&
+        option.label.toLowerCase() !== option.value.toLowerCase()
+      )
+    })
+    const optionAnyOf = hasDescriptiveLabels
+      ? enabledOptions.map(function mapOptionSchema(option) {
+          return {
+            const: option.value,
+            ...(option.label ? { title: option.label } : {})
+          }
+        })
+      : undefined
 
     if (field.multiple) {
       return {
         type: 'array',
         items: {
           type: 'string',
-          ...(options.length > 0 ? { enum: options } : {})
+          ...(options.length > 0 ? { enum: options } : {}),
+          ...(optionAnyOf ? { anyOf: optionAnyOf } : {})
         },
         ...(field.required ? { minItems: 1 } : {}),
         description: getFieldDescription(field)
@@ -210,7 +239,8 @@ function inferFieldSchema(
     return {
       type: 'string',
       description: getFieldDescription(field),
-      ...(options.length > 0 ? { enum: options } : {})
+      ...(options.length > 0 ? { enum: options } : {}),
+      ...(optionAnyOf ? { anyOf: optionAnyOf } : {})
     }
   }
 
@@ -223,10 +253,37 @@ function inferFieldSchema(
     }
   }
 
+  if (field instanceof HTMLInputElement && field.type === 'url') {
+    return {
+      type: 'string',
+      format: 'uri',
+      ...getStringConstraints(field),
+      description: getFieldDescription(field)
+    }
+  }
+
+  if (field instanceof HTMLInputElement && field.type === 'tel') {
+    return {
+      type: 'string',
+      ...(!field.pattern ? { pattern: '^\\+?[0-9\\s().-]{3,32}$' } : {}),
+      ...(field.maxLength < 0 ? { maxLength: 32 } : {}),
+      ...getStringConstraints(field),
+      description: getFieldDescription(field)
+    }
+  }
+
   if (field instanceof HTMLInputElement && field.type === 'date') {
     return {
       type: 'string',
       format: 'date',
+      description: getFieldDescription(field)
+    }
+  }
+
+  if (field instanceof HTMLInputElement && field.type === 'datetime-local') {
+    return {
+      type: 'string',
+      format: 'date-time',
       description: getFieldDescription(field)
     }
   }
@@ -252,6 +309,7 @@ function inferFieldGroupSchema(
 ): JsonSchema {
   const fields = Array.from(field).filter(isNamedField)
   if (fields.length === 1) return inferFieldSchema(fields[0]!)
+  const groupDescription = getFieldDescription(firstField, true)
   const checkboxes = fields.filter(function checkbox(element) {
     return element instanceof HTMLInputElement && element.type === 'checkbox'
   })
@@ -264,7 +322,7 @@ function inferFieldGroupSchema(
           return element.value
         })
       },
-      description: getFieldDescription(firstField)
+      description: groupDescription
     }
   }
   const radioOptions = Array.from(field)
@@ -284,7 +342,7 @@ function inferFieldGroupSchema(
 
   return {
     type: 'string',
-    description: getFieldDescription(firstField),
+    description: groupDescription,
     enum: radioOptions
   }
 }
@@ -428,16 +486,28 @@ function dispatchFieldEvents(
 }
 
 function getFieldDescription(
-  field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  preferFieldset = false
 ): string {
-  const toolParamDescription = field.getAttribute('toolparamdescription')
+  const toolParamDescription = field.getAttribute('toolparamdescription')?.trim()
   if (toolParamDescription) return toolParamDescription
 
-  const explicitDescription = field.getAttribute('data-tool-description')
+  const explicitDescription = field.getAttribute('data-tool-description')?.trim()
   if (explicitDescription) return explicitDescription
+
+  const fieldsetDescription = field
+    .closest('fieldset')
+    ?.getAttribute('toolparamdescription')
+    ?.trim()
+  if (preferFieldset && fieldsetDescription) return fieldsetDescription
 
   const label = getLabelDescription(field)
   if (label) return label
+
+  const ariaDescription = field.getAttribute('aria-description')?.trim()
+  if (ariaDescription) return ariaDescription
+
+  if (fieldsetDescription) return fieldsetDescription
 
   return field.name
 }
@@ -477,4 +547,128 @@ function isNamedField(
     element.type !== 'submit' &&
     element.type !== 'button'
   )
+}
+
+export interface DeclarativeFormFieldError {
+  field: string
+  value?: unknown
+  message: string
+}
+
+export interface WebMCPSubmitEvent extends SubmitEvent {
+  agentInvoked?: boolean
+  respondWith?: (response: Promise<unknown>) => void
+}
+
+export interface HandleDeclarativeFormSubmitOptions<TResult = unknown> {
+  event: WebMCPSubmitEvent
+  validate?: (
+    formData: FormData,
+    form: HTMLFormElement
+  ) => DeclarativeFormFieldError[] | Promise<DeclarativeFormFieldError[]>
+  onSubmit?: (formData: FormData, form: HTMLFormElement) => TResult | Promise<TResult>
+  onValidationError?: (errors: DeclarativeFormFieldError[], form: HTMLFormElement) => void
+  preventDefault?: boolean
+}
+
+export interface HandleDeclarativeFormSubmitResult<TResult = unknown> {
+  agentInvoked: boolean
+  errors?: DeclarativeFormFieldError[]
+  result?: TResult
+  submitError?: {
+    error: string
+    code: string
+    retryable: boolean
+  }
+}
+
+/**
+ * Handles a declarative `<form toolname>` submit event, validating inputs and resolving
+ * structured field errors or submission payloads through `event.respondWith()` for agents.
+ */
+export function handleDeclarativeFormSubmit<TResult = unknown>(
+  options: HandleDeclarativeFormSubmitOptions<TResult>
+): Promise<HandleDeclarativeFormSubmitResult<TResult>> {
+  const { event } = options
+  const form =
+    event.currentTarget instanceof HTMLFormElement
+      ? event.currentTarget
+      : event.target instanceof HTMLFormElement
+        ? event.target
+        : undefined
+  if (!form) {
+    throw new Error('handleDeclarativeFormSubmit requires a form submit event.')
+  }
+
+  const agentInvoked = Boolean(event.agentInvoked)
+  if (agentInvoked || options.preventDefault !== false) {
+    event.preventDefault()
+  }
+
+  const work = (async function processDeclarativeSubmit() {
+    const formData = new FormData(form)
+    const errors = collectNativeFormErrors(form, formData)
+    try {
+      if (options.validate) {
+        const customErrors = await options.validate(formData, form)
+        errors.push(...customErrors)
+      }
+      if (errors.length > 0) {
+        options.onValidationError?.(errors, form)
+        return { kind: 'errors' as const, errors }
+      }
+      if (!options.onSubmit) {
+        return { kind: 'ok' as const, result: undefined as TResult }
+      }
+      const result = await options.onSubmit(formData, form)
+      return { kind: 'ok' as const, result }
+    } catch (error) {
+      return {
+        kind: 'submit_error' as const,
+        payload: {
+          error: error instanceof Error ? error.message : 'Form submission failed.',
+          code: 'SUBMIT_FAILED',
+          retryable: true
+        }
+      }
+    }
+  })()
+
+  if (agentInvoked && typeof event.respondWith === 'function') {
+    event.respondWith(
+      work.then(function toAgentResponse(outcome) {
+        if (outcome.kind === 'errors') return outcome.errors
+        if (outcome.kind === 'submit_error') return outcome.payload
+        return outcome.result
+      })
+    )
+  }
+
+  return work.then(function toCallerOutcome(outcome) {
+    if (outcome.kind === 'errors') return { agentInvoked, errors: outcome.errors }
+    if (outcome.kind === 'submit_error') {
+      return { agentInvoked, submitError: outcome.payload }
+    }
+    return { agentInvoked, result: outcome.result }
+  })
+}
+
+function collectNativeFormErrors(
+  form: HTMLFormElement,
+  formData: FormData
+): DeclarativeFormFieldError[] {
+  const errors: DeclarativeFormFieldError[] = []
+  const seen = new Set<string>()
+  for (const element of Array.from(form.elements)) {
+    if (!isNamedField(element) || seen.has(element.name)) continue
+    if (!element.validity.valid) {
+      seen.add(element.name)
+      errors.push({
+        field: element.name,
+        value: formData.get(element.name),
+        message: element.validationMessage || `Invalid value for ${element.name}.`
+      })
+    }
+  }
+  return errors
 }

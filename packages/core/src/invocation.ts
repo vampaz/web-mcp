@@ -6,13 +6,17 @@ import type {
   ToolContext,
   ToolInvocationErrorCode,
   ToolInvocationResult,
+  ToolInvocationStages,
   WebMCPTool
 } from './interfaces/tool'
 import { formatJsonValueValidationError, validateJsonValue } from './schema'
 import { ToolExecutionError } from './tool-execution-error'
 
+const textEncoder = new TextEncoder()
+
 export interface ToolInvocationPipelineOptions {
   invocationId?: string
+  parentInvocationId?: string
   isCurrent?: () => boolean
   input: unknown
   signal?: AbortSignal
@@ -25,6 +29,16 @@ export function createInvocationId(): string {
   return `invocation_${Date.now()}_${Math.random().toString(16).slice(2)}`
 }
 
+export function measureJsonBytes(value: unknown): number {
+  if (value === undefined) return 0
+  try {
+    const json = JSON.stringify(value)
+    return typeof json === 'string' ? textEncoder.encode(json).byteLength : 0
+  } catch {
+    return 0
+  }
+}
+
 export async function invokeToolPipeline<TInput, TOutput>(
   tool: WebMCPTool<TInput, TOutput>,
   options: ToolInvocationPipelineOptions
@@ -32,18 +46,24 @@ export async function invokeToolPipeline<TInput, TOutput>(
   const id = options.invocationId ?? createInvocationId()
   // Copy before any subscriber runs, so neither listeners nor the caller can change the invocation.
   const input = copyJsonInput(options.input)
+  const inputBytes = input.valid ? measureJsonBytes(input.value) : 0
   emitWebMCPKitEvent({
     type: 'invoked',
     toolName: tool.name,
     timestamp: Date.now(),
     detail: {
       id,
+      invocationId: id,
+      ...(options.parentInvocationId !== undefined
+        ? { parentInvocationId: options.parentInvocationId }
+        : {}),
       toolName: tool.name,
       input: input.valid ? structuredClone(input.value) : undefined,
+      inputBytes,
       source: options.source
     }
   })
-  const result = await executePipeline(tool, options, id, input)
+  const result = await executePipeline(tool, options, id, input, inputBytes)
   emitWebMCPKitEvent({
     type:
       result.status === 'success'
@@ -75,101 +95,157 @@ async function executePipeline<TInput, TOutput>(
   tool: WebMCPTool<TInput, TOutput>,
   options: ToolInvocationPipelineOptions,
   id: string,
-  copied: JsonInputCopy
+  copied: JsonInputCopy,
+  inputBytes: number
 ): Promise<ToolInvocationResult<TOutput>> {
   const startedAt = options.startedAt ?? performance.now()
+  const stages: ToolInvocationStages = {
+    schema: 'skipped',
+    guard: 'skipped',
+    confirmation: 'skipped',
+    execute: 'skipped',
+    outputSchema: 'skipped'
+  }
+
+  function finish(
+    status: ToolInvocationResult['status'],
+    output?: TOutput,
+    error?: string,
+    code?: ToolInvocationErrorCode,
+    outputBytes = 0
+  ): ToolInvocationResult<TOutput> {
+    return createInvocationResult<TOutput>(tool.name, status, startedAt, output, error, code, id, {
+      parentInvocationId: options.parentInvocationId,
+      source: options.source,
+      stages: { ...stages },
+      inputBytes,
+      outputBytes
+    })
+  }
+
   if (!copied.valid) {
-    return createInvocationResult<TOutput>(
-      tool.name,
+    stages.schema = 'failed'
+    return finish(
       'error',
-      startedAt,
       undefined,
       'Tool input must be JSON data: plain objects, arrays, strings, finite numbers, booleans, or null.',
-      'invalid_input',
-      id
+      'invalid_input'
     )
   }
   let input: unknown = copied.value
   const inputValidationErrors = validateJsonValue(input, tool.inputSchema)
   if (inputValidationErrors.length > 0) {
-    return createInvocationResult<TOutput>(
-      tool.name,
+    stages.schema = 'failed'
+    return finish(
       'error',
-      startedAt,
       undefined,
       formatJsonValueValidationError(inputValidationErrors),
-      'invalid_input',
-      id
+      'invalid_input'
     )
+  }
+  if (!tool.parseInput) {
+    stages.schema = 'passed'
   }
 
   const schema = JSON.stringify(tool.inputSchema)
 
   // Rechecks run after each asynchronous boundary; the first check runs before any await.
-  function checkAvailability(id: string): ToolInvocationResult<TOutput> | undefined {
+  function checkAvailability(): ToolInvocationResult<TOutput> | undefined {
     if (options.signal?.aborted) {
-      return createInvocationResult<TOutput>(
-        tool.name,
-        'error',
-        startedAt,
-        undefined,
-        'Tool invocation was cancelled.',
-        'cancelled',
-        id
-      )
+      return finish('error', undefined, 'Tool invocation was cancelled.', 'cancelled')
     }
     if (options.isCurrent?.() === false || JSON.stringify(tool.inputSchema) !== schema) {
-      return createInvocationResult<TOutput>(
-        tool.name,
+      return finish(
         'unavailable',
-        startedAt,
         undefined,
         'The tool changed. Start a new request.',
-        'tool_changed',
-        id
+        'tool_changed'
       )
     }
     const availability = getToolAvailability(tool)
     if (!availability.available) {
-      return createInvocationResult<TOutput>(
-        tool.name,
+      return finish(
         availability.failed ? 'error' : 'unavailable',
-        startedAt,
         undefined,
         availability.reason ?? 'Tool is not available in the current state.',
-        availability.failed ? 'scope_failed' : 'scope_unavailable',
-        id
+        availability.failed ? 'scope_failed' : 'scope_unavailable'
       )
     }
   }
 
-  const initialFailure = checkAvailability(id)
+  const initialFailure = checkAvailability()
   if (initialFailure) return initialFailure
 
   if (tool.parseInput) {
     try {
       input = await waitForInvocation(Promise.resolve(tool.parseInput(input)), options.signal)
+      stages.schema = 'passed'
     } catch (error) {
-      if (options.signal?.aborted) return checkAvailability(id)!
-      return createInvocationResult<TOutput>(
-        tool.name,
+      if (options.signal?.aborted) return checkAvailability()!
+      stages.schema = 'failed'
+      return finish(
         'error',
-        startedAt,
         undefined,
         error instanceof Error ? error.message : 'Tool input parsing failed.',
-        'invalid_input',
-        id
+        'invalid_input'
       )
     }
-    const parsingFailure = checkAvailability(id)
+    const parsingFailure = checkAvailability()
     if (parsingFailure) return parsingFailure
   }
 
-  const requiresConfirmation = Boolean(tool.confirmation || options.requireConfirmation)
-  const confirmationReason = tool.confirmation?.reason ?? options.requireConfirmation?.reason
+  const typedInput = input as TInput
+  async function runGuard(): Promise<ToolInvocationResult<TOutput> | undefined> {
+    if (!tool.guard) return undefined
+    try {
+      const guardResult = await waitForInvocation(
+        Promise.resolve(tool.guard(copyForObserver(typedInput) as TInput)),
+        options.signal
+      )
+      if (guardResult !== true) {
+        stages.guard = 'denied'
+        return finish(
+          'blocked',
+          undefined,
+          typeof guardResult === 'string' ? guardResult : 'Tool guard blocked invocation.',
+          'guard_blocked'
+        )
+      }
+      stages.guard = 'passed'
+    } catch (error) {
+      if (options.signal?.aborted) return checkAvailability()!
+      stages.guard = 'failed'
+      return finish(
+        'error',
+        undefined,
+        error instanceof Error ? error.message : 'Tool guard failed.',
+        'guard_failed'
+      )
+    }
+    return checkAvailability()
+  }
+
+  if (tool.guard) {
+    const preGuardFailure = await runGuard()
+    if (preGuardFailure) return preGuardFailure
+  }
+
+  const requiresConfirmation = Boolean(
+    tool.confirmation || options.requireConfirmation || tool.annotations?.consequentialHint === true
+  )
+  const confirmationReason =
+    tool.confirmation?.reason ??
+    options.requireConfirmation?.reason ??
+    (tool.annotations?.consequentialHint === true
+      ? 'This action makes a significant change.'
+      : undefined)
   if (requiresConfirmation) {
     const confirmation: ConfirmationEventDetail = {
       id,
+      invocationId: id,
+      ...(options.parentInvocationId !== undefined
+        ? { parentInvocationId: options.parentInvocationId }
+        : {}),
       toolName: tool.name,
       source: options.source
     }
@@ -192,15 +268,13 @@ async function executePipeline<TInput, TOutput>(
         options.signal
       )
     } catch (error) {
-      if (options.signal?.aborted) return checkAvailability(id)!
-      return createInvocationResult<TOutput>(
-        tool.name,
+      if (options.signal?.aborted) return checkAvailability()!
+      stages.confirmation = 'failed'
+      return finish(
         'error',
-        startedAt,
         undefined,
         error instanceof Error ? error.message : 'Confirmation handler failed.',
-        'confirmation_failed',
-        id
+        'confirmation_failed'
       )
     } finally {
       emitWebMCPKitEvent({
@@ -211,55 +285,20 @@ async function executePipeline<TInput, TOutput>(
       })
     }
 
-    const approvalFailure = checkAvailability(id)
+    if (options.signal?.aborted) return checkAvailability()!
+    stages.confirmation = approved ? 'passed' : 'denied'
+
+    const approvalFailure = checkAvailability()
     if (approvalFailure) return approvalFailure
 
     if (!approved) {
-      return createInvocationResult<TOutput>(
-        tool.name,
-        'blocked',
-        startedAt,
-        undefined,
-        confirmationReason,
-        'confirmation_denied',
-        id
-      )
+      return finish('blocked', undefined, confirmationReason, 'confirmation_denied')
     }
   }
 
-  const typedInput = input as TInput
-  if (tool.guard) {
-    try {
-      const guardResult = await waitForInvocation(
-        Promise.resolve(tool.guard(copyForObserver(typedInput) as TInput)),
-        options.signal
-      )
-      if (guardResult !== true) {
-        return createInvocationResult<TOutput>(
-          tool.name,
-          'blocked',
-          startedAt,
-          undefined,
-          typeof guardResult === 'string' ? guardResult : 'Tool guard blocked invocation.',
-          'guard_blocked',
-          id
-        )
-      }
-    } catch (error) {
-      if (options.signal?.aborted) return checkAvailability(id)!
-      return createInvocationResult<TOutput>(
-        tool.name,
-        'error',
-        startedAt,
-        undefined,
-        error instanceof Error ? error.message : 'Tool guard failed.',
-        'guard_failed',
-        id
-      )
-    }
-
-    const executionFailure = checkAvailability(id)
-    if (executionFailure) return executionFailure
+  if (requiresConfirmation && tool.guard) {
+    const postGuardFailure = await runGuard()
+    if (postGuardFailure) return postGuardFailure
   }
 
   let output: TOutput
@@ -269,14 +308,13 @@ async function executePipeline<TInput, TOutput>(
       ...(options.signal ? { signal: options.signal } : {})
     })
   } catch (error) {
-    const result = createInvocationResult<TOutput>(
-      tool.name,
+    if (options.signal?.aborted) return checkAvailability()!
+    stages.execute = 'failed'
+    const result = finish(
       'error',
-      startedAt,
       undefined,
       error instanceof Error ? error.message : 'Tool invocation failed.',
-      error instanceof ToolExecutionError ? error.code : 'execution_failed',
-      id
+      error instanceof ToolExecutionError ? error.code : 'execution_failed'
     )
     if (error instanceof ToolExecutionError && error.details) {
       const details = copyJsonInput(error.details)
@@ -284,6 +322,8 @@ async function executePipeline<TInput, TOutput>(
     }
     return result
   }
+  stages.execute = 'passed'
+  const outputBytes = measureJsonBytes(output)
   if (tool.outputSchema) {
     let outputValidationErrors: string[]
     try {
@@ -292,26 +332,18 @@ async function executePipeline<TInput, TOutput>(
       outputValidationErrors = ['Tool output must be JSON data.']
     }
     if (outputValidationErrors.length > 0) {
-      return createInvocationResult<TOutput>(
-        tool.name,
+      stages.outputSchema = 'failed'
+      return finish(
         'error',
-        startedAt,
         undefined,
         formatJsonValueValidationError(outputValidationErrors, 'output'),
         'invalid_output',
-        id
+        outputBytes
       )
     }
+    stages.outputSchema = 'passed'
   }
-  return createInvocationResult<TOutput>(
-    tool.name,
-    'success',
-    startedAt,
-    output,
-    undefined,
-    undefined,
-    id
-  )
+  return finish('success', output, undefined, undefined, outputBytes)
 }
 
 type JsonInputCopy = { valid: true; value: unknown } | { valid: false }
@@ -441,6 +473,14 @@ function copyJsonInput(value: unknown): JsonInputCopy {
   }
 }
 
+export interface InvocationResultMeta {
+  parentInvocationId?: string
+  source?: ToolContext['source']
+  stages?: ToolInvocationStages
+  inputBytes?: number
+  outputBytes?: number
+}
+
 export function createInvocationResult<TOutput>(
   toolName: string,
   status: ToolInvocationResult['status'],
@@ -448,7 +488,8 @@ export function createInvocationResult<TOutput>(
   output?: TOutput,
   error?: string,
   code?: ToolInvocationErrorCode,
-  invocationId?: string
+  invocationId?: string,
+  meta?: InvocationResultMeta
 ): ToolInvocationResult<TOutput> {
   return {
     toolName,
@@ -457,7 +498,14 @@ export function createInvocationResult<TOutput>(
     output,
     error,
     durationMs: Math.round(performance.now() - startedAt),
-    ...(invocationId === undefined ? {} : { invocationId })
+    ...(invocationId === undefined ? {} : { invocationId }),
+    ...(meta?.parentInvocationId === undefined
+      ? {}
+      : { parentInvocationId: meta.parentInvocationId }),
+    ...(meta?.source === undefined ? {} : { source: meta.source }),
+    ...(meta?.stages === undefined ? {} : { stages: meta.stages }),
+    ...(meta?.inputBytes === undefined ? {} : { inputBytes: meta.inputBytes }),
+    ...(meta?.outputBytes === undefined ? {} : { outputBytes: meta.outputBytes })
   }
 }
 

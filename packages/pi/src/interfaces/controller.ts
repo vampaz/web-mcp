@@ -1,5 +1,10 @@
-import type { ResolverContext, ToolInvocationErrorCode, ToolResolver } from '@vampaz/webmcp-kit'
-import type { PiToolHost } from './host'
+import type {
+  ResolverContext,
+  ResolverContextDiagnostic,
+  ToolInvocationErrorCode,
+  ToolResolver
+} from '@vampaz/webmcp-kit'
+import type { PiReadProgramSummary, PiToolHost } from './host'
 import type { PiLimits, PiSession } from './session'
 
 export type PiState =
@@ -56,6 +61,10 @@ export interface PiMessage {
   code?: ToolInvocationErrorCode
   /** Tool messages: application output, or a structured failure when partial-result details exist. */
   output?: unknown
+  /** True when the tool output originated from an untrusted content source. */
+  untrusted?: boolean
+  /** Execution metrics for Code Mode (`pi_execute`) tool calls. */
+  programSummary?: PiReadProgramSummary
 }
 
 export type PiActivity =
@@ -68,6 +77,12 @@ export interface PiHistoryUsage {
   maxHistoryBytes: number
 }
 
+export interface PiDiagnostics {
+  contextBytes: number
+  requestBytes?: number
+  warnings: readonly ResolverContextDiagnostic[]
+}
+
 export interface PiSnapshot {
   state: PiState
   messages: readonly PiMessage[]
@@ -76,6 +91,8 @@ export interface PiSnapshot {
   activity?: PiActivity
   /** Durable log size, so a UI can warn before the history limit. */
   usage?: PiHistoryUsage
+  /** Context-efficiency metrics and diagnostics from the active or latest turn. */
+  diagnostics?: PiDiagnostics
 }
 
 export interface PiTurnOutcome {
@@ -91,8 +108,12 @@ export interface PiController {
   clear(): Promise<void>
   /** Reloads saved history, for example after another tab finished a turn. */
   refresh(): Promise<void>
+  /** Replaces the active resolver between turns without closing conversation storage. */
+  setResolver?(resolver: ToolResolver): void
   destroy(): Promise<void>
 }
+
+export type PiStorageMode = 'indexeddb' | 'memory'
 
 export interface PiRuntimeOptions {
   session: PiSession
@@ -100,6 +121,8 @@ export interface PiRuntimeOptions {
   host: PiToolHost
   /** Allow Pi to combine read-only tools in a program. Defaults to true. */
   codeMode?: boolean
+  /** Persistence backend: `'indexeddb'` (default) or ephemeral `'memory'`. */
+  storage?: PiStorageMode
   limits?: PiLimits
 }
 
@@ -110,6 +133,8 @@ export interface PiHarnessOptions {
   host?: PiToolHost
   /** Allow Pi to combine read-only tools in a program. Defaults to true. */
   codeMode?: boolean
+  /** Persistence backend: `'indexeddb'` (default) or ephemeral `'memory'`. */
+  storage?: PiStorageMode
   limits?: PiLimits
   /** Called when pending application approval UI must close. */
   onCancel?: () => void

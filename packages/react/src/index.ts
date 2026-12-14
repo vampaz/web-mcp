@@ -132,6 +132,7 @@ function getToolDefinition<TInput, TOutput>(tool: WebMCPTool<TInput, TOutput>) {
     confirmation: tool.confirmation?.reason,
     hasConfirmation: Boolean(tool.confirmation),
     hasConfirmationHandler: Boolean(tool.confirmation?.handler),
+    hasGuard: Boolean(tool.guard),
     hasParser: Boolean(tool.parseInput)
   }
 }
@@ -146,10 +147,13 @@ function createCommittedTool<TInput, TOutput>(
     scope() {
       return getTool().scope?.() ?? { available: true }
     },
-    guard(input) {
-      const committed = getTool()
-      return committed.guard ? committed.guard(input) : true
-    },
+    ...(tool.guard
+      ? {
+          guard(input: TInput) {
+            return getTool().guard!(input)
+          }
+        }
+      : {}),
     ...(tool.parseInput
       ? {
           parseInput(input: unknown) {

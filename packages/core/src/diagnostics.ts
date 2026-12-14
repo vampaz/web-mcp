@@ -1,11 +1,15 @@
 import { getToolAvailability } from './availability'
 import { hasConfirmationHandler } from './confirmation'
+import { isDevelopmentEnvironment } from './environment'
 import type {
   IntegrationDiagnostic,
   IntegrationHealthReport,
   RegisteredTool,
-  ToolResolver
+  ResolverContext,
+  ToolResolver,
+  WebMCPTool
 } from './interfaces/tool'
+import { measureJsonBytes } from './invocation'
 import { getRegistrySnapshot, listTools } from './registry'
 
 export interface IntegrationHealthOptions {
@@ -91,7 +95,11 @@ function getToolDiagnostics(tools: RegisteredTool[]): IntegrationDiagnostic[] {
       })
     }
 
-    if (tool.confirmation && !tool.confirmation.handler && !confirmationConfigured) {
+    if (
+      (tool.confirmation || tool.annotations?.consequentialHint === true) &&
+      !tool.confirmation?.handler &&
+      !confirmationConfigured
+    ) {
       diagnostics.push({
         id: `missing-confirmation-handler:${tool.name}`,
         severity: 'warning',
@@ -175,4 +183,96 @@ function getSummary(toolCount: number, errorCount: number, warningCount: number)
   }
 
   return `${toolCount} tool${toolCount === 1 ? '' : 's'} registered and ready.`
+}
+
+export interface DiagnoseResolverContextOptions {
+  context: ResolverContext
+  tools?: readonly Pick<WebMCPTool, 'name' | 'inputSchema'>[]
+  lastOutput?: unknown
+  maxContextBytes?: number
+  maxOutputBytes?: number
+  maxCollectionLength?: number
+  warn?: boolean
+}
+
+export interface ResolverContextDiagnostic {
+  id: 'large-context' | 'large-output' | 'unpaginated-context-dataset'
+  message: string
+}
+
+const paginationParamNames = new Set(['cursor', 'pageSize', 'offset', 'limit', 'page'])
+
+/** Checks resolver context and tool output sizes and returns actionable diagnostics. */
+export function diagnoseResolverContext(
+  options: DiagnoseResolverContextOptions
+): ResolverContextDiagnostic[] {
+  const diagnostics: ResolverContextDiagnostic[] = []
+  const maxContextBytes = options.maxContextBytes ?? 16_384
+  const maxOutputBytes = options.maxOutputBytes ?? 4_096
+  const maxCollectionLength = options.maxCollectionLength ?? 25
+
+  const contextBytes = measureJsonBytes(options.context)
+  if (contextBytes > maxContextBytes) {
+    diagnostics.push({
+      id: 'large-context',
+      message: `Resolver context is ${contextBytes} bytes (limit ${maxContextBytes}); summarize or trim large state before sending it to the model.`
+    })
+  }
+
+  if (options.lastOutput !== undefined) {
+    const outputBytes = measureJsonBytes(options.lastOutput)
+    if (outputBytes > maxOutputBytes) {
+      diagnostics.push({
+        id: 'large-output',
+        message: `Tool output is ${outputBytes} bytes (limit ${maxOutputBytes}); paginate or project large payloads before returning them.`
+      })
+    }
+  }
+
+  const paginatedTools = (options.tools ?? [])
+    .filter(function hasPaginationParam(tool) {
+      return Object.keys(tool.inputSchema.properties ?? {}).some(function isPaginationParam(name) {
+        return paginationParamNames.has(name)
+      })
+    })
+    .map(function getName(tool) {
+      return tool.name
+    })
+
+  if (paginatedTools.length > 0) {
+    const oversized = findLargeContextArrays(options.context, maxCollectionLength)
+    for (const [key, length] of oversized) {
+      diagnostics.push({
+        id: 'unpaginated-context-dataset',
+        message: `Context property "${key}" has ${length} items alongside paginated tool(s) (${paginatedTools.join(', ')}); pass counts or cursors in context instead of the full dataset.`
+      })
+    }
+  }
+
+  if (options.warn !== false && isDevelopmentEnvironment()) {
+    for (const diagnostic of diagnostics) {
+      console.warn(`[WebMCP Kit] ${diagnostic.message}`)
+    }
+  }
+
+  return diagnostics
+}
+
+function findLargeContextArrays(
+  value: Record<string, unknown>,
+  maxCollectionLength: number,
+  prefix = ''
+): [string, number][] {
+  const found: [string, number][] = []
+  for (const [key, entry] of Object.entries(value)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (Array.isArray(entry)) {
+      if (entry.length >= maxCollectionLength) found.push([path, entry.length])
+    } else if (!prefix && entry && typeof entry === 'object') {
+      found.push(
+        ...findLargeContextArrays(entry as Record<string, unknown>, maxCollectionLength, path)
+      )
+    }
+  }
+  return found
 }

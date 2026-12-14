@@ -554,4 +554,41 @@ describe('native WebMCP adapter', () => {
     })
     expect(execute).not.toHaveBeenCalled()
   })
+
+  it('forwards exposedTo, derives consequentialHint from confirmation, and strips false annotations', () => {
+    const registerNativeTool = vi.fn()
+    ;(document as DocumentWithModelContext).modelContext = {
+      registerTool: registerNativeTool
+    }
+
+    registerTool(
+      defineTool({
+        name: 'void_invoice',
+        description: 'Void an existing invoice after explicit user confirmation.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        annotations: {
+          readOnlyHint: false,
+          untrustedContentHint: true
+        },
+        confirmation: { reason: 'Void invoice?' },
+        execute() {
+          return { voided: true }
+        }
+      }),
+      { exposedTo: ['https://partner.example'] }
+    )
+
+    expect(registerNativeTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        annotations: {
+          untrustedContentHint: true,
+          consequentialHint: true
+        }
+      }),
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        exposedTo: ['https://partner.example']
+      })
+    )
+  })
 })

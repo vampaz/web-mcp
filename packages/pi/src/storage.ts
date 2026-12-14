@@ -57,6 +57,41 @@ export class PiBrowserStorage extends MemoryStorage {
   }
 }
 
+/** Ephemeral in-memory storage for one-shot or sandboxed conversations without IndexedDB. */
+export class PiMemoryStorage extends MemoryStorage {
+  private bytes = 0
+
+  constructor(private readonly maxBytes: number) {
+    super()
+  }
+
+  /** UTF-8 bytes in the in-memory commit log. */
+  get usedBytes() {
+    return this.bytes
+  }
+
+  override async commit(writes: readonly StorageWrite[], _context: Context) {
+    const prepared = this.prepareCommit(writes)
+    const size = jsonBytes({ seq: prepared.seq, writes: prepared.writes })
+    if (this.bytes + size > this.maxBytes)
+      throw new PiFailure(
+        'limit_reached',
+        'Conversation storage is full. Start a new chat before continuing.',
+        { reason: 'history_bytes' }
+      )
+    this.bytes += size
+    return prepared.apply()
+  }
+
+  override async close(_context: Context) {
+    // Kept open across turns for the lifetime of the in-memory controller.
+  }
+
+  async dispose(context: Context) {
+    await super.close(context)
+  }
+}
+
 export async function openPiStorage(key: string, maxBytes: number): Promise<PiBrowserStorage> {
   let database: IDBDatabase | undefined
   try {

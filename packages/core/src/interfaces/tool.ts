@@ -64,7 +64,13 @@ export interface ToolConfirmation {
 export interface ToolAnnotations {
   readOnlyHint?: boolean
   untrustedContentHint?: boolean
+  consequentialHint?: boolean
+  debugging?: boolean
   [key: string]: unknown
+}
+
+export interface RegisterToolOptions {
+  exposedTo?: string[]
 }
 
 export interface ToolContext {
@@ -121,6 +127,7 @@ export interface IntegrationHealthReport {
 
 export interface ToolInvocation<TInput = Record<string, unknown>> {
   id?: string
+  parentInvocationId?: string
   toolName: string
   input: TInput
   source?: ToolContext['source']
@@ -148,8 +155,19 @@ export interface RegisteredTools {
   unregister: () => void
 }
 
+export type ToolInvocationStageStatus = 'passed' | 'failed' | 'denied' | 'skipped'
+
+export interface ToolInvocationStages {
+  schema: ToolInvocationStageStatus
+  guard: ToolInvocationStageStatus
+  confirmation: ToolInvocationStageStatus
+  execute: ToolInvocationStageStatus
+  outputSchema: ToolInvocationStageStatus
+}
+
 export interface ToolInvocationResult<TOutput = unknown> {
   invocationId?: string
+  parentInvocationId?: string
   toolName: string
   status: 'success' | 'error' | 'blocked' | 'unavailable'
   code?: ToolInvocationErrorCode
@@ -157,6 +175,10 @@ export interface ToolInvocationResult<TOutput = unknown> {
   error?: string
   details?: Record<string, unknown>
   durationMs: number
+  source?: ToolContext['source']
+  stages?: ToolInvocationStages
+  inputBytes?: number
+  outputBytes?: number
 }
 
 export interface ToolResolution {
@@ -237,6 +259,9 @@ export interface ToolResolver {
   capabilities?: { conversation: boolean }
   /** Resolve the selected model's limits; undefined means its capacity is unknown. */
   getModelLimits?: (signal?: AbortSignal) => Promise<ResolverModelLimits | undefined>
+  subscribeStatus?: (
+    listener: (status: ToolResolver['status'], detail: string) => void
+  ) => () => void
   name: string
   available: boolean
   status: 'ready' | 'downloadable' | 'downloading' | 'unavailable' | 'fallback' | 'needs-key'
@@ -250,26 +275,51 @@ export interface ToolResolver {
   dispose?: () => void
 }
 
-export interface WebMCPKitEvent {
-  type:
-    | 'registered'
-    | 'unregistered'
-    | 'invoked'
-    | 'confirmation-requested'
-    | 'confirmation-settled'
-    | 'succeeded'
-    | 'failed'
-    | 'blocked'
+export interface RegisteredEventDetail {
+  mode: RegisteredTool['mode']
+  warnings: string[]
+}
+
+export interface InvokedEventDetail {
+  id: string
+  invocationId: string
+  parentInvocationId?: string
   toolName: string
-  timestamp: number
-  detail?: unknown
+  input?: unknown
+  inputBytes?: number
+  source: ToolContext['source']
 }
 
 /** Detail of `confirmation-requested` and `confirmation-settled` events. */
 export interface ConfirmationEventDetail {
   id: string
+  invocationId?: string
+  parentInvocationId?: string
   toolName: string
   source: ToolContext['source']
   /** Set on `confirmation-settled`. */
   approved?: boolean
 }
+
+export type WebMCPKitEvent =
+  | { type: 'registered'; toolName: string; timestamp: number; detail?: RegisteredEventDetail }
+  | { type: 'unregistered'; toolName: string; timestamp: number; detail?: undefined }
+  | { type: 'invoked'; toolName: string; timestamp: number; detail: InvokedEventDetail }
+  | {
+      type: 'confirmation-requested'
+      toolName: string
+      timestamp: number
+      detail: ConfirmationEventDetail
+    }
+  | {
+      type: 'confirmation-settled'
+      toolName: string
+      timestamp: number
+      detail: ConfirmationEventDetail & { approved: boolean }
+    }
+  | {
+      type: 'succeeded' | 'failed' | 'blocked'
+      toolName: string
+      timestamp: number
+      detail: ToolInvocationResult
+    }

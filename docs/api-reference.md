@@ -61,6 +61,8 @@ Detail of `confirmation-requested` and `confirmation-settled` events.
 ```ts
 export interface ConfirmationEventDetail {
   id: string
+  invocationId?: string
+  parentInvocationId?: string
   toolName: string
   source: ToolContext['source']
   /** Set on `confirmation-settled`. */
@@ -106,6 +108,18 @@ export interface ConfirmationTool {
 }
 ```
 
+### DeclarativeFormFieldError
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
+
+```ts
+export interface DeclarativeFormFieldError {
+  field: string
+  value?: unknown
+  message: string
+}
+```
+
 ### DefineServerToolOptions
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/server-tool.ts).
@@ -115,12 +129,62 @@ export interface DefineServerToolOptions<TInput = Record<string, unknown>, TOutp
   extends Omit<WebMCPTool<TInput, TOutput>, 'execute'>, ServerToolEndpointOptions {}
 ```
 
+### DiagnoseResolverContextOptions
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/diagnostics.ts).
+
+```ts
+export interface DiagnoseResolverContextOptions {
+  context: ResolverContext
+  tools?: readonly Pick<WebMCPTool, 'name' | 'inputSchema'>[]
+  lastOutput?: unknown
+  maxContextBytes?: number
+  maxOutputBytes?: number
+  maxCollectionLength?: number
+  warn?: boolean
+}
+```
+
 ### FormInput
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
 
 ```ts
 export type FormInput = Record<string, string | number | boolean | string[]>
+```
+
+### HandleDeclarativeFormSubmitOptions
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
+
+```ts
+export interface HandleDeclarativeFormSubmitOptions<TResult = unknown> {
+  event: WebMCPSubmitEvent
+  validate?: (
+    formData: FormData,
+    form: HTMLFormElement
+  ) => DeclarativeFormFieldError[] | Promise<DeclarativeFormFieldError[]>
+  onSubmit?: (formData: FormData, form: HTMLFormElement) => TResult | Promise<TResult>
+  onValidationError?: (errors: DeclarativeFormFieldError[], form: HTMLFormElement) => void
+  preventDefault?: boolean
+}
+```
+
+### HandleDeclarativeFormSubmitResult
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
+
+```ts
+export interface HandleDeclarativeFormSubmitResult<TResult = unknown> {
+  agentInvoked: boolean
+  errors?: DeclarativeFormFieldError[]
+  result?: TResult
+  submitError?: {
+    error: string
+    code: string
+    retryable: boolean
+  }
+}
 ```
 
 ### InferToolInput
@@ -178,6 +242,22 @@ export interface IntegrationHealthReport {
   nativeWebMCP: boolean
   toolCount: number
   diagnostics: IntegrationDiagnostic[]
+}
+```
+
+### InvokedEventDetail
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/interfaces/tool.ts).
+
+```ts
+export interface InvokedEventDetail {
+  id: string
+  invocationId: string
+  parentInvocationId?: string
+  toolName: string
+  input?: unknown
+  inputBytes?: number
+  source: ToolContext['source']
 }
 ```
 
@@ -270,6 +350,32 @@ export interface OpenAIFunctionTool {
 }
 ```
 
+### PaginateItemsOptions
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/pagination.ts).
+
+```ts
+export interface PaginateItemsOptions {
+  cursor?: string
+  pageSize?: number
+  maxPageSize?: number
+}
+```
+
+### PaginatedResult
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/pagination.ts).
+
+```ts
+export interface PaginatedResult<T> {
+  items: T[]
+  totalCount: number
+  pageSize: number
+  hasMore: boolean
+  nextCursor?: string
+}
+```
+
 ### RegisterFormToolFieldOptions
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
@@ -290,9 +396,31 @@ export interface RegisterFormToolOptions<TOutput = FormData> {
   form: HTMLFormElement
   name: string
   description: string
+  annotations?: ToolAnnotations
   confirmation?: WebMCPTool<FormInput, TOutput>['confirmation']
   fields?: Record<string, RegisterFormToolFieldOptions>
   execute?: (input: FormInput, form: HTMLFormElement) => Promise<TOutput> | TOutput
+}
+```
+
+### RegisterToolOptions
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/interfaces/tool.ts).
+
+```ts
+export interface RegisterToolOptions {
+  exposedTo?: string[]
+}
+```
+
+### RegisteredEventDetail
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/interfaces/tool.ts).
+
+```ts
+export interface RegisteredEventDetail {
+  mode: RegisteredTool['mode']
+  warnings: string[]
 }
 ```
 
@@ -374,6 +502,17 @@ export interface ResolverContext {
 }
 ```
 
+### ResolverContextDiagnostic
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/diagnostics.ts).
+
+```ts
+export interface ResolverContextDiagnostic {
+  id: 'large-context' | 'large-output' | 'unpaginated-context-dataset'
+  message: string
+}
+```
+
 ### ResolverError
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver-error.ts).
@@ -415,6 +554,20 @@ export interface ResolverModelLimits {
 
 ```ts
 export type ResolverOutcomeToolName = (typeof resolverOutcomeToolNames)[number]
+```
+
+### ResolverPromptTool
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver-prompt.ts).
+
+```ts
+export interface ResolverPromptTool {
+  name: string
+  description: string
+  inputSchema: JsonSchema
+  outputSchema?: JsonSchema
+  annotations?: ToolAnnotations
+}
 ```
 
 ### ResolverProviderConfig
@@ -468,6 +621,28 @@ export interface ResolverRunOptions {
   purpose?: 'summary'
   /** Maximum UTF-8 bytes in the serialized resolver request, including prompt/schema overhead. */
   maxRequestBytes?: number
+}
+```
+
+### ResolverToolCatalogEntry
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver-prompt.ts).
+
+Serializable tool fields shared by browser and server resolver requests.
+
+```ts
+export type ResolverToolCatalogEntry = ResolverPromptTool
+```
+
+### RevisionValidationResult
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/pagination.ts).
+
+```ts
+export interface RevisionValidationResult {
+  valid: boolean
+  reason?: string
+  currentRevision: string | number
 }
 ```
 
@@ -542,6 +717,8 @@ export interface StringParamOptions {
 export interface ToolAnnotations {
   readOnlyHint?: boolean
   untrustedContentHint?: boolean
+  consequentialHint?: boolean
+  debugging?: boolean
   [key: string]: unknown
 }
 ```
@@ -629,6 +806,7 @@ declare class ToolExecutionError extends Error {
 ```ts
 export interface ToolInvocation<TInput = Record<string, unknown>> {
   id?: string
+  parentInvocationId?: string
   toolName: string
   input: TInput
   source?: ToolContext['source']
@@ -665,6 +843,7 @@ export type ToolInvocationErrorCode =
 ```ts
 export interface ToolInvocationResult<TOutput = unknown> {
   invocationId?: string
+  parentInvocationId?: string
   toolName: string
   status: 'success' | 'error' | 'blocked' | 'unavailable'
   code?: ToolInvocationErrorCode
@@ -672,6 +851,32 @@ export interface ToolInvocationResult<TOutput = unknown> {
   error?: string
   details?: Record<string, unknown>
   durationMs: number
+  source?: ToolContext['source']
+  stages?: ToolInvocationStages
+  inputBytes?: number
+  outputBytes?: number
+}
+```
+
+### ToolInvocationStageStatus
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/interfaces/tool.ts).
+
+```ts
+export type ToolInvocationStageStatus = 'passed' | 'failed' | 'denied' | 'skipped'
+```
+
+### ToolInvocationStages
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/interfaces/tool.ts).
+
+```ts
+export interface ToolInvocationStages {
+  schema: ToolInvocationStageStatus
+  guard: ToolInvocationStageStatus
+  confirmation: ToolInvocationStageStatus
+  execute: ToolInvocationStageStatus
+  outputSchema: ToolInvocationStageStatus
 }
 ```
 
@@ -757,6 +962,9 @@ export interface ToolResolver {
   capabilities?: { conversation: boolean }
   /** Resolve the selected model's limits; undefined means its capacity is unknown. */
   getModelLimits?: (signal?: AbortSignal) => Promise<ResolverModelLimits | undefined>
+  subscribeStatus?: (
+    listener: (status: ToolResolver['status'], detail: string) => void
+  ) => () => void
   name: string
   available: boolean
   status: 'ready' | 'downloadable' | 'downloading' | 'unavailable' | 'fallback' | 'needs-key'
@@ -779,6 +987,71 @@ export interface ToolResolver {
 export interface ToolScopeResult {
   available: boolean
   reason?: string
+}
+```
+
+### ToolTraceEntry
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/trace-store.ts).
+
+```ts
+export interface ToolTraceEntry {
+  invocationId: string
+  parentInvocationId?: string
+  toolName: string
+  source?: ToolContext['source']
+  startedAt: number
+  endedAt?: number
+  durationMs?: number
+  status: 'running' | ToolInvocationResult['status']
+  code?: ToolInvocationErrorCode
+  confirmation?: 'requested' | 'approved' | 'denied'
+  stages: ToolInvocationStages
+  inputBytes: number
+  outputBytes: number
+  error?: string
+  details?: Record<string, unknown>
+  children: ToolTraceEntry[]
+}
+```
+
+### ToolTraceMetrics
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/trace-store.ts).
+
+```ts
+export interface ToolTraceMetrics {
+  totalInvocations: number
+  completedInvocations: number
+  totalInputBytes: number
+  totalOutputBytes: number
+  averageDurationMs: number
+}
+```
+
+### ToolTraceStore
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/trace-store.ts).
+
+```ts
+export interface ToolTraceStore {
+  getEntries(): readonly ToolTraceEntry[]
+  getRoots(): readonly ToolTraceEntry[]
+  getEntry(invocationId: string): ToolTraceEntry | undefined
+  getMetrics(): ToolTraceMetrics
+  subscribe(listener: () => void): () => void
+  clear(): void
+  destroy(): void
+}
+```
+
+### ToolTraceStoreOptions
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/trace-store.ts).
+
+```ts
+export interface ToolTraceStoreOptions {
+  maxEntries?: number
 }
 ```
 
@@ -808,19 +1081,38 @@ export type WebMCPKitErrorCode = 'duplicate_tool' | 'invalid_definition' | 'inva
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/interfaces/tool.ts).
 
 ```ts
-export interface WebMCPKitEvent {
-  type:
-    | 'registered'
-    | 'unregistered'
-    | 'invoked'
-    | 'confirmation-requested'
-    | 'confirmation-settled'
-    | 'succeeded'
-    | 'failed'
-    | 'blocked'
-  toolName: string
-  timestamp: number
-  detail?: unknown
+export type WebMCPKitEvent =
+  | { type: 'registered'; toolName: string; timestamp: number; detail?: RegisteredEventDetail }
+  | { type: 'unregistered'; toolName: string; timestamp: number; detail?: undefined }
+  | { type: 'invoked'; toolName: string; timestamp: number; detail: InvokedEventDetail }
+  | {
+      type: 'confirmation-requested'
+      toolName: string
+      timestamp: number
+      detail: ConfirmationEventDetail
+    }
+  | {
+      type: 'confirmation-settled'
+      toolName: string
+      timestamp: number
+      detail: ConfirmationEventDetail & { approved: boolean }
+    }
+  | {
+      type: 'succeeded' | 'failed' | 'blocked'
+      toolName: string
+      timestamp: number
+      detail: ToolInvocationResult
+    }
+```
+
+### WebMCPSubmitEvent
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
+
+```ts
+export interface WebMCPSubmitEvent extends SubmitEvent {
+  agentInvoked?: boolean
+  respondWith?: (response: Promise<unknown>) => void
 }
 ```
 
@@ -876,6 +1168,19 @@ declare function booleanParam(description?: string): {
 }
 ```
 
+### createPaginationSchemaProperties
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/pagination.ts).
+
+Returns standard `cursor` and `pageSize` JSON Schema properties for paginated tools.
+
+```ts
+declare function createPaginationSchemaProperties(options?: { maxPageSize?: number }): {
+  cursor: { type: 'string'; description: string; maxLength: number }
+  pageSize: { type: 'integer'; description: string; minimum: number; maximum: number }
+}
+```
+
 ### createResolver
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver.ts).
@@ -884,6 +1189,56 @@ Creates a resolver for local, Chrome AI, or remote/server model access.
 
 ```ts
 declare function createResolver(config?: ResolverProviderConfig): Promise<ToolResolver>
+```
+
+### createResolverMessages
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver-prompt.ts).
+
+```ts
+declare function createResolverMessages(
+  message: string,
+  tools: ResolverPromptTool[],
+  context: ResolverContext,
+  singleStep?: boolean,
+  structured?: boolean,
+  purpose?: ResolverRunOptions['purpose']
+): { role: string; content: string }[]
+```
+
+### createResolverPrompt
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver-prompt.ts).
+
+```ts
+declare function createResolverPrompt(
+  message: string,
+  tools: ResolverPromptTool[],
+  context: ResolverContext,
+  singleStep?: boolean,
+  structured?: boolean,
+  purpose?: ResolverRunOptions['purpose'],
+  schemaSupplied?: boolean
+): string
+```
+
+### createResolverToolCatalog
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolver-prompt.ts).
+
+```ts
+declare function createResolverToolCatalog(tools: ResolverPromptTool[]): ResolverToolCatalogEntry[]
+```
+
+### createStructuredToolResolutionSchema
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolution-validation.ts).
+
+```ts
+declare function createStructuredToolResolutionSchema(
+  tools: ToolResolutionValidationTool[],
+  purpose?: ResolverRunOptions['purpose']
+): JsonSchema
 ```
 
 ### createToolCatalog
@@ -895,6 +1250,28 @@ declare function createToolCatalog(
   registrations: CatalogRegistration[],
   options?: ToolCatalogOptions
 ): ToolCatalog
+```
+
+### createToolResolutionSchema
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolution-validation.ts).
+
+```ts
+declare function createToolResolutionSchema(
+  tools: ToolResolutionValidationTool[],
+  singleStep?: boolean,
+  purpose?: ResolverRunOptions['purpose']
+): JsonSchema
+```
+
+### createToolTraceStore
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/trace-store.ts).
+
+Creates a headless trace store that tracks tool invocations, stages, parent-child links, and byte metrics.
+
+```ts
+declare function createToolTraceStore(options?: ToolTraceStoreOptions): ToolTraceStore
 ```
 
 ### defineServerTool
@@ -943,6 +1320,18 @@ declare function defineTool<TInput = Record<string, unknown>, TOutput = unknown>
     guard?: (input: NoInfer<TInput>) => boolean | string | Promise<boolean | string>
   }
 ): WebMCPTool<TInput, TOutput>
+```
+
+### diagnoseResolverContext
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/diagnostics.ts).
+
+Checks resolver context and tool output sizes and returns actionable diagnostics.
+
+```ts
+declare function diagnoseResolverContext(
+  options: DiagnoseResolverContextOptions
+): ResolverContextDiagnostic[]
 ```
 
 ### enumParam
@@ -1037,6 +1426,19 @@ Returns the current registration for a tool name, if any.
 
 ```ts
 declare function getTool(name: string): RegisteredTool | undefined
+```
+
+### handleDeclarativeFormSubmit
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
+
+Handles a declarative `<form toolname>` submit event, validating inputs and resolving
+structured field errors or submission payloads through `event.respondWith()` for agents.
+
+```ts
+declare function handleDeclarativeFormSubmit<TResult = unknown>(
+  options: HandleDeclarativeFormSubmitOptions<TResult>
+): Promise<HandleDeclarativeFormSubmitResult<TResult>>
 ```
 
 ### inferFormInputSchema
@@ -1194,6 +1596,19 @@ declare function objectInputSchema<const TProperties extends Record<string, Json
 }
 ```
 
+### paginateItems
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/pagination.ts).
+
+Slices a collection into a bounded page with an opaque offset cursor.
+
+```ts
+declare function paginateItems<T>(
+  items: readonly T[],
+  options?: PaginateItemsOptions
+): PaginatedResult<T>
+```
+
 ### registerFormTool
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/forms.ts).
@@ -1214,7 +1629,8 @@ Registers one tool and returns its registration handle.
 
 ```ts
 declare function registerTool<TInput = Record<string, unknown>, TOutput = unknown>(
-  tool: WebMCPTool<TInput, TOutput>
+  tool: WebMCPTool<TInput, TOutput>,
+  options?: RegisterToolOptions
 ): RegisteredTool<TInput, TOutput>
 ```
 
@@ -1225,7 +1641,10 @@ declare function registerTool<TInput = Record<string, unknown>, TOutput = unknow
 Registers every tool or none; one disposer unregisters the whole set.
 
 ```ts
-declare function registerTools(tools: readonly WebMCPTool[]): RegisteredTools
+declare function registerTools(
+  tools: readonly WebMCPTool[],
+  options?: RegisterToolOptions
+): RegisteredTools
 ```
 
 ### resolverOutcomeToolNames
@@ -1329,6 +1748,19 @@ declare function validateJsonSchema(schema: JsonSchema, path?: string): string[]
 declare function validateJsonValue(value: unknown, schema: JsonSchema, path?: string): string[]
 ```
 
+### validateRevision
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/pagination.ts).
+
+Checks an optimistic concurrency revision token against the current state revision.
+
+```ts
+declare function validateRevision(
+  currentRevision: string | number,
+  providedRevision: string | number | undefined
+): RevisionValidationResult
+```
+
 ### validateToolResolution
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/resolution-validation.ts).
@@ -1368,6 +1800,8 @@ export interface MountDevtoolsOptions {
   placement?: 'fixed' | 'inline'
   /** Corner for fixed placement, in logical (writing-direction aware) terms. Default `bottom-end`. */
   position?: 'bottom-end' | 'bottom-start' | 'top-end' | 'top-start'
+  /** Color theme. Defaults to `dark`; `auto` follows `prefers-color-scheme`. */
+  theme?: 'auto' | 'light' | 'dark'
 }
 ```
 
@@ -1927,6 +2361,116 @@ export interface WebMCPResolverEvalSuiteResult {
 export type WebMCPResolverOutcome = 'needs_clarification' | 'no_tools_match'
 ```
 
+### WebMCPScenario
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenario {
+  name: string
+  prompt: string
+  /** Optional tools to register temporarily for this scenario; existing registered tools remain active. */
+  tools?: readonly WebMCPTool[]
+  /** Static or dynamic context passed to the scripted resolver on each step. */
+  context?: ResolverContext | (() => ResolverContext | Promise<ResolverContext>)
+  /** Scripted resolver steps executed via `createScriptedResolver`. */
+  steps: readonly ScriptedResolverStep[]
+  /** Optional confirmation handler for tools requiring approval; defaults to rejecting. */
+  onConfirmation?: (request: ConfirmationRequest) => boolean | Promise<boolean>
+  /** Maximum resolver iterations before stopping; defaults to `Math.max(steps.length + 2, 12)`. */
+  maxSteps?: number
+  /** Expected tool invocations in execution order. */
+  expectedCalls?: readonly WebMCPScenarioExpectedCall[]
+  /** Expected confirmation requests in order. */
+  expectedApprovals?: readonly (string | WebMCPScenarioExpectedApproval)[]
+  /** Expected final scenario outcome. */
+  expectedOutcome?: WebMCPScenarioRunState['outcome']
+  /** Optional final application-state assertion run after scenario execution. */
+  verifyState?: (result: WebMCPScenarioRunState) => void | Promise<void>
+}
+```
+
+### WebMCPScenarioApprovalRecord
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenarioApprovalRecord {
+  toolName: string
+  input: unknown
+  reason: string
+  approved: boolean
+}
+```
+
+### WebMCPScenarioExpectedApproval
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenarioExpectedApproval {
+  toolName: string
+  approved?: boolean
+  reason?: string
+}
+```
+
+### WebMCPScenarioExpectedCall
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenarioExpectedCall {
+  toolName: string
+  inputSubset?: Record<string, unknown>
+  status?: ToolInvocationResult['status']
+  code?: ToolInvocationErrorCode
+  stages?: Partial<ToolInvocationStages>
+  confirmation?: 'requested' | 'approved' | 'denied' | 'none'
+}
+```
+
+### WebMCPScenarioRecordedCall
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenarioRecordedCall {
+  toolName: string
+  input: Record<string, unknown>
+  result: ToolInvocationResult
+  confirmationRequested: boolean
+  confirmationApproved?: boolean
+}
+```
+
+### WebMCPScenarioResult
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenarioResult extends WebMCPScenarioRunState {
+  name: string
+  prompt: string
+  passed: boolean
+  errors: string[]
+}
+```
+
+### WebMCPScenarioRunState
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/interfaces/scenario.ts).
+
+```ts
+export interface WebMCPScenarioRunState {
+  outcome: 'completed' | 'needs_clarification' | 'no_tools_match' | 'error' | 'limit_reached'
+  calls: readonly WebMCPScenarioRecordedCall[]
+  approvals: readonly WebMCPScenarioApprovalRecord[]
+  finalResolution?: ToolResolution
+  durationMs: number
+}
+```
+
 ### clearToolsForTest
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/core/src/registry.ts).
@@ -2018,6 +2562,16 @@ declare function runWebMCPResolverEvals(
   tools: readonly WebMCPTool[],
   testCases: readonly WebMCPResolverEvalCase[]
 ): Promise<WebMCPResolverEvalResult[]>
+```
+
+### runWebMCPScenario
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/testing/src/scenario.ts).
+
+Runs an end-to-end scripted tool scenario against registered tools and verifies assertions.
+
+```ts
+declare function runWebMCPScenario(scenario: WebMCPScenario): Promise<WebMCPScenarioResult>
 ```
 
 ### waitForWebMCPTool
@@ -2226,6 +2780,16 @@ declare function useWebMCPTools(
 ): UseWebMCPToolsResult
 ```
 
+### useWebMCPToolsList
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/vue/src/index.ts).
+
+Returns a shallow ref of currently registered tools, updated on registry changes.
+
+```ts
+declare function useWebMCPToolsList(): Readonly<ShallowRef<readonly RegisteredTool[]>>
+```
+
 ## @vampaz/webmcp-kit/zod
 
 ### DefineZodToolOptions
@@ -2297,6 +2861,8 @@ export interface PiController {
   clear(): Promise<void>
   /** Reloads saved history, for example after another tab finished a turn. */
   refresh(): Promise<void>
+  /** Replaces the active resolver between turns without closing conversation storage. */
+  setResolver?(resolver: ToolResolver): void
   destroy(): Promise<void>
 }
 ```
@@ -2307,6 +2873,18 @@ export interface PiController {
 
 ```ts
 export type PiConversationOwner = Pick<PiSession, 'namespace' | 'ownerId'>
+```
+
+### PiDiagnostics
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/pi/src/interfaces/controller.ts).
+
+```ts
+export interface PiDiagnostics {
+  contextBytes: number
+  requestBytes?: number
+  warnings: readonly ResolverContextDiagnostic[]
+}
 ```
 
 ### PiError
@@ -2386,6 +2964,8 @@ export interface PiHarnessOptions {
   host?: PiToolHost
   /** Allow Pi to combine read-only tools in a program. Defaults to true. */
   codeMode?: boolean
+  /** Persistence backend: `'indexeddb'` (default) or ephemeral `'memory'`. */
+  storage?: PiStorageMode
   limits?: PiLimits
   /** Called when pending application approval UI must close. */
   onCancel?: () => void
@@ -2443,6 +3023,26 @@ export interface PiMessage {
   code?: ToolInvocationErrorCode
   /** Tool messages: application output, or a structured failure when partial-result details exist. */
   output?: unknown
+  /** True when the tool output originated from an untrusted content source. */
+  untrusted?: boolean
+  /** Execution metrics for Code Mode (`pi_execute`) tool calls. */
+  programSummary?: PiReadProgramSummary
+}
+```
+
+### PiReadProgramSummary
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/pi/src/interfaces/host.ts).
+
+```ts
+export interface PiReadProgramSummary {
+  programId: string
+  nestedReads: number
+  processedRecords: number
+  intermediateBytes: number
+  resultBytes: number
+  durationMs: number
+  blockedMutations: number
 }
 ```
 
@@ -2457,6 +3057,8 @@ export interface PiRuntimeOptions {
   host: PiToolHost
   /** Allow Pi to combine read-only tools in a program. Defaults to true. */
   codeMode?: boolean
+  /** Persistence backend: `'indexeddb'` (default) or ephemeral `'memory'`. */
+  storage?: PiStorageMode
   limits?: PiLimits
 }
 ```
@@ -2486,6 +3088,8 @@ export interface PiSnapshot {
   activity?: PiActivity
   /** Durable log size, so a UI can warn before the history limit. */
   usage?: PiHistoryUsage
+  /** Context-efficiency metrics and diagnostics from the active or latest turn. */
+  diagnostics?: PiDiagnostics
 }
 ```
 
@@ -2502,6 +3106,14 @@ export type PiState =
   | 'interrupted'
   | 'error'
   | 'closed'
+```
+
+### PiStorageMode
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/pi/src/interfaces/controller.ts).
+
+```ts
+export type PiStorageMode = 'indexeddb' | 'memory'
 ```
 
 ### PiToolCatalog
@@ -2542,8 +3154,12 @@ export interface PiToolHost {
       name: string
       input: Record<string, unknown>
       revision: string
-      /** Adds approval for this call after untrusted content entered the turn. */
+      /** Adds approval for this call after untrusted content entered the turn or for consequential tools. */
       requireApproval?: boolean
+      /** Optional approval reason override when `requireApproval` is set. */
+      approvalReason?: string
+      /** Optional parent invocation ID (e.g. a Code Mode program) for trace grouping. */
+      parentInvocationId?: string
     },
     signal: AbortSignal,
     /** Optional progress for UI activity; hosts without approval phases may ignore it. */
@@ -2587,6 +3203,31 @@ export interface PiTurnOutcome {
 export interface RegistryToolHostOptions {
   /** Limits discovery and invocation to tools intended for this agent. */
   include?(tool: WebMCPTool): boolean
+}
+```
+
+### RunPiReadProgramOptions
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/pi/src/interfaces/host.ts).
+
+```ts
+export interface RunPiReadProgramOptions {
+  host?: PiToolHost
+  /** Limits discovery and invocation when using the default registry tool host. */
+  include?: RegistryToolHostOptions['include']
+  signal?: AbortSignal
+  parentInvocationId?: string
+}
+```
+
+### RunPiReadProgramResult
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/pi/src/interfaces/host.ts).
+
+```ts
+export interface RunPiReadProgramResult {
+  result: ToolInvocationResult
+  summary: PiReadProgramSummary
 }
 ```
 
@@ -2652,6 +3293,19 @@ Lists stored conversation IDs for one account partition, for example before sign
 declare function listPiConversations(owner: PiConversationOwner): Promise<string[]>
 ```
 
+### runPiReadProgram
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/pi/src/index.ts).
+
+Runs a read-only Pi Code Mode program deterministically without a language model.
+
+```ts
+declare function runPiReadProgram(
+  code: string,
+  options?: RunPiReadProgramOptions
+): Promise<RunPiReadProgramResult>
+```
+
 ## @vampaz/webmcp-kit/chat
 
 ### WebMCPChatApprovalRequest
@@ -2675,7 +3329,9 @@ export interface WebMCPChatApprovalRequest {
 export interface WebMCPChatElement extends HTMLElement {
   configure(options: WebMCPChatOptions): void
   get controller(): PiController | undefined
-  set controller(controller: PiController)
+  set controller(controller: PiController | undefined)
+  get notice(): string | undefined
+  set notice(notice: string | undefined)
   open(): void
   close(): void
   toggle(): void
@@ -2794,7 +3450,7 @@ export interface WebMCPChatModelOption {
 
 ```ts
 export interface WebMCPChatOptions {
-  controller: PiController
+  controller?: PiController
   mode?: 'inline' | 'popup'
   /** Popup launcher side in the inline direction; defaults to `end`. */
   placement?: 'end' | 'start'
@@ -2804,6 +3460,8 @@ export interface WebMCPChatOptions {
   assistantLabel?: string
   placeholder?: string
   emptyState?: string
+  /** Optional status or progress banner displayed inside the chat panel (e.g. model download progress). */
+  notice?: string
   suggestedPrompts?: readonly string[]
   /** Defaults to `draft`; `send` submits a suggestion as soon as it is clicked. */
   suggestionAction?: 'draft' | 'send'
@@ -2845,6 +3503,12 @@ export interface WebMCPChatProvider {
   /** Short tag for a provider offered without models. */
   badge?: string
   icon?: WebMCPChatProviderIcon
+  /** Shows a loading indicator for this provider group instead of a selectable option when `models` is empty. */
+  loading?: boolean
+  /** Message rendered inside this provider group when `models` is empty and `showGroupWhenEmpty` or `loading` is set. */
+  emptyLabel?: string
+  /** Keeps the provider group visible with its empty state instead of collapsing to a single provider option. */
+  showGroupWhenEmpty?: boolean
   models: readonly WebMCPChatModelOption[]
 }
 ```
@@ -2870,6 +3534,8 @@ export interface WebMCPChatSettings {
   error?: string
   /** Disable changes while the application is switching providers or running a turn. */
   disabled?: boolean
+  /** Called when the user opens the composer model picker. */
+  onModelPickerOpen?: () => void
   /**
    * Called when the user picks a model. `model` is absent for a provider offered without models.
    */
@@ -2942,7 +3608,8 @@ export interface DialogApproval {
 
 ```ts
 export interface MountAssistantOptions {
-  container: HTMLElement
+  container?: HTMLElement
+  element?: WebMCPChatElement
   session: PiSession
   resolver: ToolResolver
   context?: () => ResolverContext | Promise<ResolverContext>
@@ -2950,6 +3617,8 @@ export interface MountAssistantOptions {
   codeMode?: boolean
   limits?: PiLimits
   onCancel?: () => void
+  /** Render assistant replies as safe Markdown using `@vampaz/webmcp-kit/chat/markdown`. */
+  markdown?: boolean
   /** Chat options except the controller, which the assistant creates. */
   chat?: Omit<WebMCPChatOptions, 'controller'>
 }
@@ -2968,6 +3637,10 @@ export interface MountedAssistant {
    * any late controller cleanup. Repeated calls return the same promise; cleanup failure rejects it.
    */
   destroy(): Promise<void>
+  /** Updates the resolver used by the assistant controller. */
+  setResolver(resolver: ToolResolver): void
+  /** Reconfigures the mounted chat element options while keeping the assistant controller. */
+  configureChat(options: Partial<Omit<WebMCPChatOptions, 'controller'>>): void
   readonly element: WebMCPChatElement | undefined
   readonly controller: PiController | undefined
 }
@@ -3006,7 +3679,7 @@ declare function mountAssistant(options: MountAssistantOptions): MountedAssistan
 export type ResolverAuthorize = (
   request: Request,
   payload: ResolverEndpointRequest
-) => boolean | Promise<boolean>
+) => boolean | Response | Promise<boolean | Response>
 ```
 
 ### ResolverEndpointRequest
@@ -3064,20 +3737,31 @@ export type ResolverHandler = (request: Request) => Promise<Response>
 
 ```ts
 export interface ResolverHandlerOptions {
-  provider: ServerResolverProvider
+  provider?: ServerResolverProvider
   /** Application-owned upstream base URL. The handler appends `/chat/completions`. */
-  baseUrl: string
+  baseUrl?: string
   /** Server-side provider key. It is never returned or logged by the handler. */
-  apiKey: string
+  apiKey?: string
+  /** Optional per-request provider resolution (overrides static provider/baseUrl/apiKey). */
+  resolveProvider?: (
+    request: Request,
+    payload: ResolverEndpointRequest
+  ) => ResolverProviderSettings | Promise<ResolverProviderSettings>
   allowedModels: readonly string[]
   /** Defaults to 1 MiB. Enforced by reading the stream, not `Content-Length`. */
   maxBodyBytes?: number
-  /** Required. Only a literal `true` result allows the request. */
+  /** Required. Return `true` to allow, `false` for 403, or a `Response` to short-circuit. */
   authorize: ResolverAuthorize
-  responseFormat?: 'json_object' | 'json_schema' | 'text'
+  responseFormat?: ResolverResponseFormat
+  responseFormatFallback?: ResolverResponseFormat
   maxTokens?: number
+  maxCompletionTokens?: number
   temperature?: number
-  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
+  reasoningEffort?: ResolverReasoningEffort
+  extraHeaders?: Record<string, string>
+  timeoutMs?: number
+  onUsage?: (info: ResolverUsageInfo) => void | Promise<void>
+  onRetry?: (info: ResolverRetryInfo) => void | Promise<void>
 }
 ```
 
@@ -3089,6 +3773,38 @@ export interface ResolverHandlerOptions {
 export type ResolverHandlerResult = ToolResolution | ResolverResponseError
 ```
 
+### ResolverProviderSettings
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/server/src/interfaces/handler.ts).
+
+```ts
+export interface ResolverProviderSettings {
+  provider: ServerResolverProvider
+  /** Application-owned upstream base URL. The handler appends `/chat/completions`. */
+  baseUrl: string
+  /** Server-side provider key. It is never returned or logged by the handler. */
+  apiKey: string
+  /** Optional upstream model ID override when mapping an allowed client model name. */
+  model?: string
+  responseFormat?: ResolverResponseFormat
+  responseFormatFallback?: ResolverResponseFormat
+  maxTokens?: number
+  maxCompletionTokens?: number
+  temperature?: number
+  reasoningEffort?: ResolverReasoningEffort
+  extraHeaders?: Record<string, string>
+  timeoutMs?: number
+}
+```
+
+### ResolverReasoningEffort
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/server/src/interfaces/handler.ts).
+
+```ts
+export type ResolverReasoningEffort = 'none' | 'low' | 'medium' | 'high'
+```
+
 ### ResolverResponseError
 
 [Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/server/src/interfaces/handler.ts).
@@ -3096,6 +3812,49 @@ export type ResolverHandlerResult = ToolResolution | ResolverResponseError
 ```ts
 export interface ResolverResponseError {
   error: string
+}
+```
+
+### ResolverResponseFormat
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/server/src/interfaces/handler.ts).
+
+```ts
+export type ResolverResponseFormat = 'json_object' | 'json_schema' | 'text'
+```
+
+### ResolverRetryInfo
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/server/src/interfaces/handler.ts).
+
+```ts
+export interface ResolverRetryInfo {
+  attempt: number
+  reason: 'response_format_fallback'
+  status: number
+  model: string
+  provider: ServerResolverProvider
+  fromResponseFormat: ResolverResponseFormat
+  toResponseFormat: ResolverResponseFormat
+}
+```
+
+### ResolverUsageInfo
+
+[Source in the repository](https://github.com/vampaz/web-mcp/blob/master/packages/server/src/interfaces/handler.ts).
+
+```ts
+export interface ResolverUsageInfo {
+  model: string
+  provider: ServerResolverProvider
+  durationMs: number
+  responseFormat: ResolverResponseFormat
+  usage?: {
+    promptTokens?: number
+    completionTokens?: number
+    totalTokens?: number
+    raw: Record<string, unknown>
+  }
 }
 ```
 
@@ -3402,11 +4161,14 @@ export interface HostedOpenAIResolverOptionConfig {
   accessKey?: string
   baseUrl?: string
   browserChallengeSiteKey?: string
+  detail?: string
   endpoint?: string
   id?: string
   label?: string
   model?: string
   modelOptions?: WebMCPCommandInputResolverModelOption[]
+  name?: string
+  provider?: ResolverProviderKind
   sessionEndpoint?: string
 }
 ```
@@ -3420,9 +4182,12 @@ export interface HostedOpenAIResolverOptions {
   accessKey?: string
   baseUrl?: string
   browserChallengeSiteKey?: string
+  detail?: string
   endpoint?: string
   model: string
   modelLimits?: ResolverModelLimits
+  name?: string
+  provider?: ResolverProviderKind
   sessionEndpoint?: string
 }
 ```

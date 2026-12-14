@@ -49,7 +49,8 @@ export function defineWebMCPChat(): void {
     private latestId?: string
     private latestText?: string
     private activity = ''
-    private notice?: ChatStatus
+    private statusNotice?: ChatStatus
+    private panelNoticeText?: string
     private unread = false
     private readonly launcherUnread = createStateMachine<LauncherUnreadState, LauncherUnreadEvent>(
       'initial',
@@ -68,6 +69,9 @@ export function defineWebMCPChat(): void {
     private readonly instanceId = `webmcp-chat-${++instanceCount}`
     private readonly status: HTMLParagraphElement
     private readonly statusText: HTMLSpanElement
+    private readonly panelNotice: HTMLDivElement
+    private readonly panelNoticeSlot: HTMLSlotElement
+    private readonly panelNoticeMessage: HTMLSpanElement
     private readonly transcript: HTMLDivElement
     private readonly log: HTMLDivElement
     private readonly list: HTMLOListElement
@@ -105,6 +109,7 @@ export function defineWebMCPChat(): void {
             <div class="header-actions"><slot name="header-actions"></slot><button class="icon-button" type="button" data-clear part="new-chat">${icon('M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M18.4 3.6a2 2 0 0 1 2.9 2.9L13 14.8l-3.8 1 1-3.8z')}</button></div>
           </header>
           <div class="conversation">
+            <div class="panel-notice" part="notice" aria-live="polite" hidden><slot name="notice"><span></span></slot></div>
             <div class="transcript" part="transcript" tabindex="0" role="region"><div data-empty><slot name="empty"><p></p></slot></div><div class="suggestions"></div><div role="log"><ol></ol><p class="working" hidden aria-hidden="true"><span class="working-dots"><span></span><span></span><span></span></span><span class="working-text"></span></p></div><div class="approval-slot"></div></div>
             <p class="visually-hidden" aria-live="polite" data-activity></p>
             <button type="button" class="jump-latest" part="jump-latest" hidden></button>
@@ -125,6 +130,9 @@ export function defineWebMCPChat(): void {
       this.heading = this.root.querySelector('h2')!
       this.status = this.root.querySelector('.status')!
       this.statusText = this.root.querySelector('.status span')!
+      this.panelNotice = this.root.querySelector('.panel-notice')!
+      this.panelNoticeSlot = this.root.querySelector('slot[name=notice]')!
+      this.panelNoticeMessage = this.root.querySelector('.panel-notice span')!
       this.transcript = this.root.querySelector('.transcript')!
       this.log = this.root.querySelector('[role=log]')!
       this.list = this.root.querySelector('ol')!
@@ -158,6 +166,9 @@ export function defineWebMCPChat(): void {
       empty.addEventListener('slotchange', () => {
         // Application empty states own their layout; the default text stays centred.
         this.empty.toggleAttribute('data-custom', empty.assignedNodes().length > 0)
+      })
+      this.panelNoticeSlot.addEventListener('slotchange', () => {
+        this.applyPanelNotice()
       })
       this.list.addEventListener('click', (event) => {
         const button = (event.target as Element).closest('[data-copy]')
@@ -247,6 +258,7 @@ export function defineWebMCPChat(): void {
       this.popup.disconnect()
       queueMicrotask(() => {
         if (this.isConnected) return
+        this.picker?.close(false)
         this.approval.cancel()
         this.operation.send({ type: 'reset' }, () => {
           this.resizeObserver.disconnect()
@@ -260,8 +272,16 @@ export function defineWebMCPChat(): void {
     get controller(): PiController | undefined {
       return this.options?.controller
     }
-    set controller(controller: PiController) {
+    set controller(controller: PiController | undefined) {
       this.configure({ ...this.options, controller })
+    }
+    get notice(): string | undefined {
+      return this.panelNoticeText
+    }
+    set notice(notice: string | undefined) {
+      this.panelNoticeText = notice
+      if (this.options) this.options = { ...this.options, notice }
+      this.applyPanelNotice()
     }
 
     open() {
@@ -300,34 +320,51 @@ export function defineWebMCPChat(): void {
       return this.approval.request(request)
     }
 
-    configure(options: WebMCPChatOptions) {
-      if (!options?.controller) throw new Error('Configure a conversation controller.')
-      if (this.options?.controller !== options.controller) {
-        this.input.value = ''
-        this.approval.cancel()
+    configure(options: WebMCPChatOptions = {}) {
+      const previousController = this.options?.controller
+      const nextController = options.controller
+      if (previousController !== nextController) {
+        if (previousController) {
+          this.input.value = ''
+          this.approval.cancel()
+          this.statusNotice = undefined
+          this.unread = false
+          this.launcherUnread.send('reset')
+          this.popup.setUnread(false)
+          for (const finish of this.focusTrackers) finish()
+        }
         this.list.replaceChildren()
         this.transcript.scrollTop = 0
-        this.snapshot = options.controller.getSnapshot()
+        this.snapshot = nextController
+          ? nextController.getSnapshot()
+          : { state: 'idle', messages: [] }
         this.initiallyScrolled = false
         this.latestId = this.latestText = undefined
-        this.notice = undefined
-        this.unread = false
-        this.launcherUnread.send('reset')
-        this.popup.setUnread(false)
         this.operation.send({ type: 'reset' })
-        for (const finish of this.focusTrackers) finish()
+      } else if (!nextController) {
+        this.snapshot = { state: 'idle', messages: [] }
       }
       this.unsubscribe?.()
       this.unsubscribe = undefined
       this.options = { ...options }
+      this.panelNoticeText = options.notice
       this.labels = createLabels(options.labels, options.locale)
       this.applyStaticOptions()
       this.applyLabels()
+      this.applyPanelNotice()
       if (options.settings) {
         const panel = this.root.querySelector<HTMLElement>('.panel')!
         this.settings ??= new ChatSettings(panel)
         this.settings.configure(options.settings, this.labels)
-        this.picker ??= new ChatModelPicker(panel)
+        this.picker ??= new ChatModelPicker(panel, (open) => {
+          this.dispatchEvent(
+            new CustomEvent('webmcp-chat-model-picker-toggle', {
+              detail: { open },
+              bubbles: true,
+              composed: true
+            })
+          )
+        })
         this.picker.configure(options.settings, this.labels)
       } else {
         this.picker?.destroy()
@@ -344,7 +381,7 @@ export function defineWebMCPChat(): void {
         button.setAttribute('part', 'suggestion')
         button.textContent = prompt
         button.addEventListener('click', () => {
-          if (this.options?.suggestionAction === 'send') {
+          if (this.options?.suggestionAction === 'send' && this.options.controller) {
             this.input.value = prompt
             this.input.focus()
             this.updateComposer()
@@ -402,9 +439,18 @@ export function defineWebMCPChat(): void {
       return this.getAttribute(name)?.trim() || undefined
     }
 
+    private applyPanelNotice() {
+      const text = this.panelNoticeText?.trim() ?? ''
+      this.panelNoticeMessage.textContent = text
+      const hasSlotted = this.panelNoticeSlot
+        .assignedNodes()
+        .some((node) => Boolean(node.textContent?.trim()) || node.nodeType === Node.ELEMENT_NODE)
+      this.panelNotice.hidden = !text && !hasSlotted
+    }
+
     private connect() {
       this.unsubscribe?.()
-      if (this.options)
+      if (this.options?.controller)
         this.unsubscribe = this.options.controller.subscribe((snapshot) => this.update(snapshot))
     }
 
@@ -438,7 +484,7 @@ export function defineWebMCPChat(): void {
       const kind = working ? (snapshot.activity?.kind ?? 'resolving') : ''
       const indicatorChanged = this.working.hidden === working || activity !== this.activity
       // Operation notices describe the conversation they followed; drop them once it changes.
-      if (stateChanged || changed || indicatorChanged) this.notice = undefined
+      if (stateChanged || changed || indicatorChanged) this.statusNotice = undefined
       this.empty.hidden = snapshot.messages.length > 0 || working
       if (this.working.hidden === working) {
         this.working.hidden = !working
@@ -467,7 +513,7 @@ export function defineWebMCPChat(): void {
     private updateStatus() {
       const status: ChatStatus = this.clearing
         ? { text: this.labels.status.startingNewChat }
-        : (this.notice ??
+        : (this.statusNotice ??
           (this.isWorking() && !this.snapshot.error
             ? { text: '' }
             : statusText(this.snapshot, this.labels)))
@@ -477,7 +523,7 @@ export function defineWebMCPChat(): void {
     }
 
     private showNotice(text: string, tone?: ChatStatus['tone']) {
-      this.notice = { text, tone }
+      this.statusNotice = { text, tone }
       this.updateStatus()
     }
 
@@ -497,6 +543,7 @@ export function defineWebMCPChat(): void {
       const length = this.input.value.length
       const max = this.options?.maxMessageLength ?? defaultMessageLimit
       const busy = this.isBusy()
+      const hasController = Boolean(this.options?.controller)
       const disabled = !this.options || this.options.disabled || snapshot.state === 'closed'
       const tooLong = length > max
       const coarse = this.coarsePointer.matches
@@ -519,20 +566,23 @@ export function defineWebMCPChat(): void {
       const enterKey = coarse ? 'enter' : 'send'
       if (this.input.getAttribute('enterkeyhint') !== enterKey)
         this.input.setAttribute('enterkeyhint', enterKey)
-      this.sendButton.disabled = Boolean(disabled || busy || tooLong || !this.input.value.trim())
-      this.stopButton.disabled = Boolean(disabled || snapshot.state !== 'running')
+      this.sendButton.disabled = Boolean(
+        !hasController || disabled || busy || tooLong || !this.input.value.trim()
+      )
+      this.stopButton.disabled = Boolean(!hasController || disabled || snapshot.state !== 'running')
       this.stopButton.hidden = !['running', 'stopping'].includes(snapshot.state)
       // Stop takes the Send position while a turn runs.
       this.sendButton.hidden = !this.stopButton.hidden
       this.clearButton.disabled = Boolean(
+        !hasController ||
         disabled ||
         busy ||
         (!snapshot.messages.length && !length && !['error', 'interrupted'].includes(snapshot.state))
       )
       this.editButton.hidden = !this.turnFailed() || length > 0 || this.lastUserText() === undefined
-      this.editButton.disabled = Boolean(disabled || this.clearing)
+      this.editButton.disabled = Boolean(!hasController || disabled || this.clearing)
       this.retryButton.hidden = !this.canRetry()
-      this.retryButton.disabled = Boolean(disabled || this.clearing)
+      this.retryButton.disabled = Boolean(!hasController || disabled || this.clearing)
       for (const button of this.suggestions.querySelectorAll('button'))
         button.disabled = Boolean(disabled || busy)
     }
@@ -627,11 +677,11 @@ export function defineWebMCPChat(): void {
     }
 
     private async send() {
-      if (!this.options || this.sendButton.disabled) return
+      const controller = this.options?.controller
+      if (!controller || this.sendButton.disabled) return
       const draft = this.input.value
       const text = draft.trim()
       const revision = this.operation.state.revision
-      const controller = this.options.controller
       const previousMessages = new Set(
         this.snapshot.messages.map(function id(message) {
           return message.id
@@ -643,7 +693,7 @@ export function defineWebMCPChat(): void {
       let failed = false
       const request = this.operation.act({ type: 'send' }, () => {
         this.input.value = ''
-        this.notice = undefined
+        this.statusNotice = undefined
         this.update()
         if (focusComposer) this.input.focus()
         this.dispatchEvent(
@@ -717,15 +767,15 @@ export function defineWebMCPChat(): void {
     }
 
     private async perform(action: 'stop' | 'clear') {
-      if (!this.options || (action === 'clear' && this.clearButton.disabled)) return
+      const controller = this.options?.controller
+      if (!controller || (action === 'clear' && this.clearButton.disabled)) return
       const revision = this.operation.state.revision
       const finishFocus = this.trackFocus()
       let errorText: string | undefined
-      const controller = this.options.controller
       const request =
         action === 'clear'
           ? this.operation.act({ type: 'clear' }, () => {
-              this.notice = undefined
+              this.statusNotice = undefined
               this.update()
               try {
                 return controller.clear()

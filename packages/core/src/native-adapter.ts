@@ -1,4 +1,4 @@
-import type { WebMCPTool } from './interfaces/tool'
+import type { RegisterToolOptions, ToolAnnotations, WebMCPTool } from './interfaces/tool'
 import { invokeToolPipeline } from './invocation'
 import { getWebMCPModelContext } from './support'
 
@@ -14,7 +14,8 @@ export interface NativeToolRegistration {
 }
 
 export function registerNativeTool<TInput = Record<string, unknown>, TOutput = unknown>(
-  tool: WebMCPTool<TInput, TOutput>
+  tool: WebMCPTool<TInput, TOutput>,
+  options?: RegisterToolOptions
 ): NativeToolRegistration | undefined {
   const modelContext = getWebMCPModelContext()
   const registerTool = modelContext?.registerTool
@@ -22,6 +23,7 @@ export function registerNativeTool<TInput = Record<string, unknown>, TOutput = u
 
   const abortController = new AbortController()
   let active = true
+  const annotations = buildNativeAnnotations(tool)
 
   try {
     const returnedHandle = registerTool.call(
@@ -42,11 +44,11 @@ export function registerNativeTool<TInput = Record<string, unknown>, TOutput = u
               ]
             }
           : undefined,
-        annotations: tool.annotations,
-        async execute(input: TInput, options?: { signal?: AbortSignal }) {
+        annotations,
+        async execute(input: TInput, executeOptions?: { signal?: AbortSignal }) {
           const result = await invokeToolPipeline(tool, {
             input,
-            signal: options?.signal,
+            signal: executeOptions?.signal,
             isCurrent() {
               return active
             },
@@ -59,7 +61,10 @@ export function registerNativeTool<TInput = Record<string, unknown>, TOutput = u
           return result.output
         }
       },
-      { signal: abortController.signal }
+      {
+        signal: abortController.signal,
+        ...(options?.exposedTo ? { exposedTo: [...options.exposedTo] } : {})
+      }
     ) as NativeRegistrationHandle | Promise<NativeRegistrationHandle | undefined> | undefined
     let handle = isPromiseLike(returnedHandle) ? undefined : returnedHandle
     const ready = isPromiseLike(returnedHandle)
@@ -101,4 +106,20 @@ function unregisterNativeHandle(handle: NativeRegistrationHandle | undefined): v
 
 function isPromiseLike(value: unknown): value is PromiseLike<NativeRegistrationHandle | undefined> {
   return Boolean(value && typeof (value as PromiseLike<unknown>).then === 'function')
+}
+
+function buildNativeAnnotations<TInput, TOutput>(
+  tool: WebMCPTool<TInput, TOutput>
+): ToolAnnotations | undefined {
+  const result: ToolAnnotations = {}
+  if (tool.annotations) {
+    for (const [key, value] of Object.entries(tool.annotations)) {
+      if (value === false) continue
+      if (value !== undefined) result[key] = value
+    }
+  }
+  if (tool.confirmation && tool.annotations?.consequentialHint === undefined) {
+    result.consequentialHint = true
+  }
+  return Object.keys(result).length > 0 ? result : undefined
 }

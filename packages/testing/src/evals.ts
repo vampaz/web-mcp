@@ -200,7 +200,7 @@ function collectStepErrors(
   })
 }
 
-function isJsonSubset(value: unknown, subset: unknown): boolean {
+export function isJsonSubset(value: unknown, subset: unknown): boolean {
   if (Array.isArray(subset)) {
     return Array.isArray(value) && stringifyStable(value) === stringifyStable(subset)
   }
@@ -238,7 +238,7 @@ function assertValidSuiteOptions(
   }
 }
 
-function stringifyStable(value: unknown): string {
+export function stringifyStable(value: unknown): string {
   return JSON.stringify(sortJsonValue(value))
 }
 
